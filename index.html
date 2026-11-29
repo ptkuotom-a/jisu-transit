@@ -2254,7 +2254,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.31';   // 要跟 sw.js 的 VERSION（jisu-v2.60.31）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.33';   // 要跟 sw.js 的 VERSION（jisu-v2.60.33）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -2319,7 +2319,7 @@ function eta(r) {
   if (r.liveWhy === 'empty' && r.sec == null) return { t:'目前沒有車', k:'off' };
   if (r.liveWhy === 'fail' && r.sec == null) return { t:'暫時拿不到即時資料', k:'off' };
   if (r.liveWhy === 'none' && r.sec == null && !r.next) return { t:'暫無即時資料', k:'off' };
-  if (r.noLive && r.sec == null && !r.next && (r.status === 0 || r.status == null)) return { t:'暫無免 TDX 的即時資料', k:'off' };
+  if (r.noLive && r.sec == null && !r.next && (r.status === 0 || r.status == null)) return { t:'暫無即時資料', k:'off' };   // 2026-11-29：拿掉「免 TDX」字樣
   if (r.status === 0 && r.sec != null) {
     if (r.sec < 60) return { t:'進站中', k:'hot' };
     if (r.sec < 180) return { t:'將到站', k:'hot' };
@@ -4222,7 +4222,7 @@ function stopBlock(s, limit) {
     }).join('')
     : (s.loading || s.busPending || (!s.routes.length && !s.noLive && !s.noRoutes))
       ? `<div class="rrow"><span class="rno" style="font-size:13px;color:var(--c-sub);grid-column:1/-1">…</span></div>`
-      : `<div class="rrow"><span class="rno" style="font-size:13px;color:var(--c-sub);grid-column:1/-1">暫無免 TDX 的即時資料</span></div>`;
+      : `<div class="rrow"><span class="rno" style="font-size:13px;color:var(--c-sub);grid-column:1/-1">暫無即時資料</span></div>`;
   return `${stopTag(s)}<div class="stop-h">${busStopHeading(s)}</div>
     ${body}
     ${limit && rs.length > limit ? `<button class="more" data-act="stop" data-i="${reg(s)}">顯示全部${rs.length}條路線</button>` : ''}</div>`;
@@ -4506,22 +4506,28 @@ function monSysHtml(data, nowMs) {
   };
   const stPill = (state, label) => `<span class="mon-st ${state === 'ok' ? 'mon-ok' : state === 'slow' ? 'mon-slow' : state === 'err' ? 'mon-bad' : 'mon-done'}"><i></i>${esc(label)}</span>`;
 
-  // 1. 台鐵即時狀態
+  // 1. 台鐵即時狀態（v2.60.32：last_error 是 {at, st, error} 物件，轉成「原因（站名）」文字，不再顯示 [object Object]）
   const traAt = tra?.data_at || tra?.updated_at || null;
+  const traErrObj = tra?.last_error && typeof tra.last_error === 'object' ? tra.last_error : null;
+  const traErrText = traErrObj
+    ? `${traErrObj.error || '錯誤'}${traErrObj.st ? `（${String(traErrObj.st).replace(/^\d+-/, '')}）` : ''}`
+    : (tra?.last_error ? String(tra.last_error) : '');
+  const traErrAt = (traErrObj && traErrObj.at) || tra?.last_error_at || null;
+  const traPausedMs = tra?.paused_until ? Date.parse(tra.paused_until) : 0;
   let traBadge = stPill('err', '讀取不到');
   if (tra && !tra.missing) {
     const ageS = traAt ? Math.round((nowMs - Date.parse(traAt)) / 1000) : null;
-    if (tra.paused_until && Date.parse(tra.paused_until) > nowMs) traBadge = stPill('err', '暫停保護');
-    else if (tra.last_error && (!traAt || (tra.last_error_at && Date.parse(tra.last_error_at) > Date.parse(traAt)))) traBadge = stPill('err', '錯誤');
+    if (traPausedMs > nowMs) traBadge = stPill('err', '暫停保護');
+    else if (traErrText && (!traAt || (traErrAt && Date.parse(traErrAt) > Date.parse(traAt)))) traBadge = stPill('err', '錯誤');
     else if (ageS != null && ageS > 600) traBadge = stPill('slow', '放慢');
     else traBadge = stPill('ok', '正常');
   }
   const traCard = `<div class="mon-card">
     <div class="mon-card-hd"><span>台鐵即時 (TRA)</span>${traBadge}</div>
     <div class="mon-grid">
-      <div class="mon-kv"><span>資料時間</span><span>${esc(traAt ? ago(traAt) : (tra?.last_error || '未提供'))}</span></div>
+      <div class="mon-kv"><span>資料時間</span><span>${esc(traAt ? ago(traAt) : (traErrText || '未提供'))}</span></div>
       <div class="mon-kv"><span>線上列車／車站</span><span>${tra?.trains != null ? `${tra.trains} 班` : '未提供'}${tra?.stations_with_data != null ? `・${tra.stations_with_data} 站` : ''}</span></div>
-      <div class="mon-kv"><span>狀態</span><span>${esc(tra?.last_error || (tra?.missing ? '讀取不到' : '正常抓取'))}</span></div>
+      <div class="mon-kv"><span>狀態</span><span>${esc(tra?.missing ? '讀取不到' : traPausedMs > nowMs ? `暫停到 ${monFmtTime(traPausedMs).slice(0, 5)}${traErrText ? `：${traErrText}` : ''}` : (traErrText && traErrAt && traAt && Date.parse(traErrAt) > Date.parse(traAt)) ? traErrText : '正常抓取')}</span></div>
     </div>
   </div>`;
 
@@ -6895,6 +6901,7 @@ function planHtml() {
   else if (P.err) h += `<div class="note" style="margin-top:14px">${esc(P.err)}</div>`;
   else if (P.res) {
     h += `<div class="sec" id="planRes"><h2>建議路線</h2><span class="side">${P.res.length}條${P.liveBusy ? '・查公車即時中' : ''}</span></div>`;
+    if (P.res[0] && P.res[0].nightNote) h += `<div class="note" style="margin:0 0 10px">${esc(P.res[0].nightNote)}</div>`;   // 2026-11-29：深夜已無接駁時說明
     h += P.res.length ? P.res.map((r, i) => planCard(r, i)).join('') : `<div class="note">找不到可行的路線。試著打開更多交通工具，或換個時間。</div>`;
     if (P.res.some(r => r.src === 'self') && !P.moreUsed) h += `<button class="btn sec2" data-act="planMore" style="margin-top:10px">更多選擇</button>`;
     if (P.res.some(r => r.approx)) h += `<div class="sub" style="margin-top:8px">標「≈」的步行段是把計程車接駁換成步行估算的時間。</div>`;
@@ -10327,7 +10334,10 @@ async function demo(action, p) {
     const isThsr = D.kind === 'thsr', thsrSt = isThsr && S.railCrowd && thsrCanFetchToday() ? thsrStationCode(r) : null;
     let thsrShown = false;
     const tiles = G.map(g => {
-      const t = g.trains[0], sub = tra ? `<span class="fx-tinfo">${esc(trInfo(t))}</span>` : (g.src === 'tt' ? '<span class="fx-tinfo">表定</span>' : '');
+      const t = g.trains[0];
+      // 2026-11-29：台鐵大字也標準點／誤點（以前只印時刻表時間；誤點車還沒到時看起來像過時的時間）
+      const traLate = tra && t.delay > 0 && t.t != null ? ` 預計 ${tClk((t.t + t.delay) % 1440)}` : '';
+      const sub = tra ? `<span class="fx-tinfo">${esc(trInfo(t))}</span><span class="fx-tinfo fx-tdelay">${delayPill(t)}${esc(traLate)}</span>` : (g.src === 'tt' ? '<span class="fx-tinfo">表定</span>' : '');
       const crowd = thsrSt ? thsrCrowdLookup(S.railCrowd, thsrSt, thsrTrainRunDirect(thsrSt, t, g), thsrTrainHour(t)) : null;
       if (crowd) thsrShown = true;
       const inner = `<b class="c-ok">${val(t)}</b><span>${head(g, crowd ? thsrCrowdIconHtml(crowd) : '')}</span>${sub}`;

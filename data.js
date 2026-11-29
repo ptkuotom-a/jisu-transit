@@ -235,7 +235,7 @@ const isKhhR = uid => /^(KHH|LIE)/.test(uid || "");   // 高雄、連江都走 t
 const isKinR = uid => /^KIN/.test(uid || "");
 const CITYBUS = new Set(["KEE", "ILA", "HSQ", "MIA", "CHA", "NAN", "YUN", "CYI", "CYQ", "PIF", "HUA", "TTT", "PEN"]);
 const isCitybusR = uid => CITYBUS.has((uid || "").slice(0, 3));
-// v2.49.20：附近站牌與預估到站不再呼叫 TDX；讀不到即時時以雲端時刻表補路線，到站欄位顯示「暫無免 TDX 的即時資料」
+// v2.49.20：附近站牌與預估到站不再呼叫 TDX；讀不到即時時以雲端時刻表補路線，到站欄位顯示「暫無即時資料」
 const NEAR_OK = new Set(["TPE", "NWT", "THB"]);
 const isThbStop = s => /^THB/.test((s && s.StopUID) || "");
 const DIR12_PFX = new Set(["CHA", "CYI", "CYQ", "PIF", "TTT"]);
@@ -279,7 +279,7 @@ function schNextHmForStop(rec, stopUID, stopName, nowMs = Date.now()) {
     const nn = norm(stopName);
     si = st.findIndex(x => x && norm(x[1]) === nn);
   }
-  if (si < 0) si = 0;
+  if (si < 0) return null;   // 2026-11-29：找不到這一站就不給時間（以前退回起點，整條路線每站都顯示同一個發車時間）
   const d = new Date(nowMs + 288e5);
   const wd = d.getUTCDay();
   const nowM = d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -636,7 +636,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   } else if (!allRows.liveOk) {
     allRows.noLiveWhy = "雲端即時資料讀不到";
   } else if (noLiveRows.some(r => r.noLive)) {
-    allRows.noLiveWhy = "這一區沒有免 TDX 的即時資料";
+    allRows.noLiveWhy = "這一區暫無即時資料";
   } else {
     allRows.noLiveWhy = null;
   }
@@ -644,7 +644,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   // v2.60.29：自建未給即時到站時，用已載入的雲端時刻表補下一班發車時刻；開機附近不再問官網
   for (const r of allRows) {
     if (r._rec && r.noLive && r.sec == null && !r.next && !r.NextBusTime) {
-      const hm = schNextHmForStop(r._rec, r.StopUID, r.StopName && r.StopName.Zh_tw);
+      const hm = schNextHmForStop(r._rec, r.StopUID, r.StopName && r.StopName.Zh_tw) || (r.altStopUID ? schNextHmForStop(r._rec, r.altStopUID, null) : null);
       if (hm) {
         r.NextBusTime = nbIso(hm);
         r.next = r.NextBusTime;
@@ -9231,7 +9231,7 @@ async function otpPlanTry({ o, d, modes, yb, when, time }) {
   catch (e) { console.warn("otp plan", e && (e.status || e.message)); return null; }
   if (!j || j.result !== "success" || !j.data || !Array.isArray(j.data.routes)) return null;
   const out0 = planClean(j.data.routes, yb).filter(r => !r.approx);
-  if (!out0.length) return null;
+  if (!out0.length) { const e = []; e.otpEmpty = true; return e; }   // 2026-11-29：OTP 正常回應但 0 條（多半是深夜已無接駁）——和錯誤分開，planRoutes 改查明早
   if (typeof otpEnrichRail === "function") await otpEnrichRail(out0).catch(e => console.warn("otpEnrichRail", e));
   if (typeof otpCalibrateBus === "function") await otpCalibrateBus(out0).catch(e => console.warn("otpCalibrateBus", e));
   const out = (typeof BusDirect !== "undefined" && typeof BusDirect.mergeBusAlts === "function")
@@ -9257,6 +9257,17 @@ async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
     const otp = await otpPlanTry({ o, d, modes, yb, when, time });
     if (otp && otp.length) {
       return otp;   // v2.60.11（第 4 條）：OTP 有路線時優先全部只顯示 OTP 路線，不回填自有規劃單一路段；v2.60.12：拿掉三鶯 mergeLbAndOtp 特例
+    }
+    // 2026-11-29：OTP 回 0 條（不是錯誤）＝今晚已到不了：不再退回自有規劃排出等一整夜的路線，改問 OTP 明天 05:00 起最早的班次
+    if (otp && otp.otpEmpty && when !== "arr") {
+      const baseMs = when === "dep" && time ? Date.parse(String(time).slice(0, 16) + ":00+08:00") || Date.now() : Date.now();
+      const tpe = new Date(baseMs + 8 * 3600000), dayMs = tpe.getUTCHours() >= 5 ? 86400000 : 0;
+      const next = isoTpe(Date.UTC(tpe.getUTCFullYear(), tpe.getUTCMonth(), tpe.getUTCDate()) - 8 * 3600000 + dayMs + 5 * 3600000).slice(0, 16);
+      const tmr = await otpPlanTry({ o, d, modes, yb, when: "dep", time: next });
+      if (tmr && tmr.length) {
+        const note = dayMs ? "今晚已沒有能到達的班次，以下是明天最早出發的路線" : "現在已沒有能到達的班次，以下是今天清晨最早出發的路線";
+        return tmr.map(r => ({ ...r, nightNote: note }));
+      }
     }
     const own = await ownPlan({ o, d, modes, yb, walk, when, time }).catch(e => { console.warn("ownPlan", e); return []; });
     if (own && own.length) return own;
