@@ -2254,7 +2254,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.33';   // 要跟 sw.js 的 VERSION（jisu-v2.60.33）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.34';   // 要跟 sw.js 的 VERSION（jisu-v2.60.34）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -4053,7 +4053,9 @@ function busComboCard(s) {
   const valid = (s.routes || []).filter(r => r.routeUID && !r.noRoutes);
   const rs = [...valid].sort((a,b) => etaRank(a) - etaRank(b));
   const topR = rs[0];
-  const badges = rs.slice(0, 6).map(r => `<span class="lb" style="background:#16A86B;color:#fff">${esc(r.route)}</span>`).join('');
+  // 2026-11-30：路線標籤只顯示主名（602中興天母發半趟→602、508區(三重)→508區），同名合併成一個
+  const shortNm = n => (window.splitBusRouteName ? window.splitBusRouteName(n).name : n) || n;
+  const badges = [...new Set(rs.map(r => shortNm(r.route)))].slice(0, 6).map(n => `<span class="lb" style="background:#16A86B;color:#fff">${esc(n)}</span>`).join('');
   const e = topR ? eta(topR) : { t: '暫無即時', k: 'off' };
   return `<div class="ft-combo-card">
     <button class="ft-combo-top" data-act="stop" data-i="${reg(s)}">
@@ -4065,7 +4067,7 @@ function busComboCard(s) {
       <span class="ft-walk-Time">${I.walk}${walkMinTxt(s.dist)}</span>
     </button>
     ${topR ? `<button class="ft-combo-sub" data-act="route" data-i="${reg({ ...topR, stopName: s.name })}">
-      <span class="lb" style="background:#16A86B;color:#fff;min-width:38px;height:26px;font-size:13px">${esc(topR.route)}</span>
+      <span class="lb" style="background:#16A86B;color:#fff;min-width:38px;height:26px;font-size:13px">${esc(shortNm(topR.route))}</span>
       <span class="ft-combo-sub-main">
         <div class="ft-combo-sub-title">${esc(destTxt(topR))}</div>
         <div class="ft-combo-sub-desc">${esc(s.name)}・共 ${rs.length} 條路線停靠</div>

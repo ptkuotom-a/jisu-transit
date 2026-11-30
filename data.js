@@ -31,6 +31,14 @@ function splitBusRouteName(raw) {
     base = m[1].trim();
     note = m[2].trim().replace(/^[（(]([^）)]+)[）)]$/, "$1").trim();
   }
+  // 2026-11-30：「947新北板橋公車站(車機)」「848臺北區監理所」「757狗狗公車」這類「編號＋地名／說明」的附註也拆掉（站牌卡只顯示 947、848、757）；
+  // 正式路線名（205中華幹線、168環西區間、218A內惟幹線…）保留
+  if (!note) {
+    const m2 = /^((?:[A-Za-z]{0,3}|[\u4e00-\u9fff])?\d+[A-Za-z]?(?:區|副)?)([\u4e00-\u9fff（(][\s\S]{1,})$/.exec(base);
+    if (m2 && !/(幹線|區間車?|快線|快速公車|專車|副線|夜間|假日|接駁|直達)$/.test(m2[2].replace(/[（(][^）)]*[）)]$/, "")) && !/^[A-Za-z]/.test(m2[2])) {
+      base = m2[1]; note = m2[2].replace(/^[（(]([^）)]+)[）)]$/, "$1").trim();
+    }
+  }
   return { name: base, note, raw: s };
 }
 const normBusName = s => splitBusRouteName(s).name;
@@ -135,76 +143,34 @@ async function odMemoGet(path, ms, timeoutMs = 15000) {   // 同一網址 ms 毫
   const v = await odGet(path, timeoutMs); if (!v.err) odMemo.set(path, { t: Date.now(), v });   // 部分來源失敗的結果不重用 if (odMemo.size > 40) odMemo.delete(odMemo.keys().next().value);
   return v;
 }
-function odWarm(src) {   // 不等回應、失敗不管；只在附近資料更新時發一次（不是定時）
-  try { const proxy = getProxy(); if (proxy && (!lastLoc || inNorth(lastLoc.latitude, lastLoc.longitude))) fetch(nt(proxy + "/od/warm" + (src ? "?s=" + src : ""))).catch(() => {}); } catch (e) {}
-}
+function odWarm() {}   // 2026-11-30：不再預熱官網／市府資料（只讀 OTP 與自建 JSON）
 const YB_CLOUD = new Set(["TPE", "NWT", "TAO", "TXG", "HSZ", "HSQ", "MIA", "CYI", "CYQ", "KHH", "TNN", "PIF", "TTT"]);
 const YB_CLOUD_CITY = new Set(["Taipei", "NewTaipei", "Taoyuan", "Taichung", "Hsinchu", "HsinchuCounty", "MiaoliCounty", "Chiayi", "ChiayiCounty", "Kaohsiung", "Tainan", "PingtungCounty", "TaitungCounty"]);
 const isCloudBike = uid => YB_CLOUD.has((uid || "").slice(0, 3));
 const OD_BIKE = new Set(["TPE", "NWT"]);                       // 備援：雙北市府開放資料
 const isOdBike = uid => OD_BIKE.has((uid || "").slice(0, 3));
-const YB_FEED_URL = "https://apis.youbike.com.tw/json/station-yb2.json";
+// 2026-11-30：不再使用 YouBike 官網 feed（改讀 /od/yblive）
 const YB_AREA = { "00": "TPE", "05": "NWT", "07": "TAO", "01": "TXG", "09": "HSZ", "10": "HSZ", "0B": "HSQ", "0A": "MIA", "08": "CYI", "11": "CYQ", "12": "KHH", "13": "TNN", "14": "PIF", "15": "TTT" };
 let ybFeedP = null, ybFeedInFlight = null, ybFeedAt = 0, ybFeedSnap = null, ybUploadBusy = false;
-function youbikeFeed(fresh) {
-  // 不論是否強制更新，同一時間只允許一個官網請求；成功結果在記憶體保留 90 秒。
+function youbikeFeed(fresh) {   // 2026-11-30：全台 YouBike 即時車位改讀 Worker /od/yblive（otp-a1 上餵給 OTP 的 GBFS），不再直接打 YouBike 官網
   if (ybFeedInFlight) return ybFeedInFlight;
-  if (!fresh && ybFeedP && Date.now() - ybFeedAt < 90000) return ybFeedP;
+  if (!fresh && ybFeedP && Date.now() - ybFeedAt < 60000) return ybFeedP;
   ybFeedAt = Date.now();
-  const feedUrl = YB_FEED_URL;
-  const p = fetchT(feedUrl, 15000, { cache: "no-store" }).then(r => { if (!r.ok) throw new Error("feed"); return r.json(); }).then(list => {
-    if (!Array.isArray(list)) throw new Error("feed");
+  const p = odGet("/od/yblive").then(j => {
+    if (!j || !Array.isArray(j.d)) throw new Error("feed");
     const map = {};
-    for (const s of list) {
-      const pre = YB_AREA[String(s.area_code)], no = String(s.station_no || "");
-      if (!pre || !no || s.lat == null || s.lng == null) continue;
-      const uid = pre + no, name = s.name_tw || "";
-      const eyb = s.available_spaces_detail ? s.available_spaces_detail.eyb : null;
-      const rent = typeof s.available_spaces === "number" ? s.available_spaces : null;
-      map[uid] = {
-        AvailableRentBikes: rent, AvailableReturnBikes: typeof s.empty_spaces === "number" ? s.empty_spaces : null,
-        AvailableRentBikesDetail: { GeneralBikes: rent != null && eyb != null ? rent - eyb : null, ElectricBikes: eyb == null ? null : eyb },
-        ServiceStatus: s.status === 1 ? 1 : 2, SrcUpdateTime: s.updated_at || null,
-      };
+    const iso = ms => ms ? new Date(ms + 8 * 3600000).toISOString().slice(0, 19) + "+08:00" : null;
+    for (const [uid, rent, ret, st, ts] of j.d) {
+      map[uid] = { AvailableRentBikes: rent, AvailableReturnBikes: ret, AvailableRentBikesDetail: { GeneralBikes: null, ElectricBikes: null }, ServiceStatus: st === 1 ? 1 : 2, SrcUpdateTime: iso(ts) };
     }
-    ybFeedSnap = { t: Date.now(), list };
+    ybFeedSnap = null;
     return map;
   }).then(map => { ybFeedP = Promise.resolve(map); return map; }).catch(e => { ybFeedP = null; throw e; }).finally(() => { ybFeedInFlight = null; });
   ybFeedInFlight = p;
   ybFeedP = p;
   return p;
 }
-function ybMaybePush(cloud, live, lat, lon, r) {
-  if (ybUploadBusy || !getSession()) return;
-  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10), key = "jisu_ybup_day";
-  try { if (localStorage.getItem(key) === day) return; } catch (e) { return; }
-  const have = new Map((cloud || []).map(s => [s.StationUID, s]));
-  const near = (a, b, c, d) => { const y = (a - c) * 111195, x = (b - d) * 111195 * Math.cos(a * Math.PI / 180); return Math.sqrt(x * x + y * y); };
-  let mismatch = false;
-  for (const s of live || []) {
-    const raw = s && s.area_code != null, pre = raw && YB_AREA[String(s.area_code)], uid = raw ? (pre && s.station_no ? pre + String(s.station_no) : "") : (s && s.StationUID || "");
-    const pos = raw ? { lat: +s.lat, lon: +s.lng, name: s.name_tw || "" } : { lat: +(s && s.StationPosition && s.StationPosition.PositionLat), lon: +(s && s.StationPosition && s.StationPosition.PositionLon), name: (s && s.StationName && s.StationName.Zh_tw) || "" };
-    const la = pos.lat, lo = pos.lon;
-    if (!uid || !isFinite(la) || !isFinite(lo) || near(lat, lon, la, lo) > r) continue;
-    const c = have.get(uid), p = c && c.StationPosition;
-    if (!c || !p || near(la, lo, p.PositionLat, p.PositionLon) > 50 || String(pos.name).trim() !== String((c.StationName || {}).Zh_tw || "").trim()) { mismatch = true; break; }
-  }
-  if (!mismatch) return;
-  try { localStorage.setItem(key, day); } catch (e) { return; }
-  const proxy = getProxy(), session = getSession(); if (!proxy || !session) return;
-  ybUploadBusy = true;
-  Promise.resolve(live).then(async list => {
-    if (!Array.isArray(list)) throw new Error("feed");
-    const body = { list: list.flatMap(s => {
-      const pre = s && YB_AREA[String(s.area_code)], no = s && s.station_no != null ? String(s.station_no) : "";
-      const lat = +(s && s.lat), lng = +(s && s.lng);
-      if (!pre || !no || !isFinite(lat) || !isFinite(lng)) return [];
-      return [[pre + no, String(s.name_tw || "").trim(), s.address_tw || "", lat, lng, s.parking_spaces ?? null]];
-    }) };
-    return fetchT(nt(proxy + "/od/ybstn"), 30000, { method: "POST", headers: { "content-type": "application/json", "x-session": session.token }, body: JSON.stringify(body) });
-  })
-    .catch(() => {}).finally(() => { ybUploadBusy = false; });
-}
+function ybMaybePush() {}   // 2026-11-30：站點名單改由 otp-a1 的 GBFS 提供，不再把官網名單上傳雲端
 function withoutBikeLive(s) {
   return { ...s, AvailableRentBikes: null, AvailableReturnBikes: null, AvailableRentBikesDetail: null, ServiceStatus: null, SrcUpdateTime: null, UpdateTime: null, src: null };
 }
@@ -741,14 +707,7 @@ function thbSubs(routeUID, dirNum, sor) {
   }
   return out;
 }
-async function thbRouteEta(routeUID, dirNum, sor, ttl = 15000) {
-  const subs = thbSubs(routeUID, dirNum, sor);
-  if (!subs.length) return null;
-  try {
-    const j = await odMemoGet(`/thb?sub=${subs.join(",")}&route=${routeUID}`, ttl);
-    return j && Array.isArray(j.list) && j.list.length ? j : null;
-  } catch (e) { return null; }
-}
+// 2026-11-30：thbRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 function citybusStops(routeUID, sor) {
   const sample = rows => {
     const a = (rows || []).slice().sort((x, y) => (x.StopSequence || 0) - (y.StopSequence || 0));
@@ -767,14 +726,7 @@ function subTag(routeUID, route, sub) {
   const m = /[(（]([^()（）]{1,3}?)線[)）]/.exec(route || "");
   return (m ? m[1] : "支") + L.toUpperCase();
 }
-async function citybusRouteEta(routeUID, routeName, sor, ttl = 15000) {
-  const stops = citybusStops(routeUID, sor); if (!stops) return null;
-  try {
-    const subs = [...new Set((sor || []).filter(x => x.RouteUID === routeUID && x.SubRouteUID).map(x => x.SubRouteUID))].slice(0, 8).join(",");
-    const j = await odMemoGet(`/citybus?route=${enc(routeUID)}&name=${enc(routeName)}&stops=${enc(stops)}${subs ? "&subs=" + enc(subs) : ""}`, ttl);
-    return j && Array.isArray(j.list) && j.list.length ? j : null;
-  } catch (e) { return null; }
-}
+// 2026-11-30：citybusRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 function mapHszToTdx(j, routeUID, sor) {
   if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
   const upd = j.upd || new Date().toISOString();
@@ -867,16 +819,7 @@ function mapHszToTdx(j, routeUID, sor) {
   if (!list.length) return null;
   return { list, upd, src: "hccg" };
 }
-async function hszRouteEta(routeUID, name, sor, ttl = 15000) {
-  if (!sor || !Array.isArray(sor) || !sor.length) return null;
-  try {
-    const j = await odMemoGet(`/hszbus?route=${enc(routeUID)}&name=${enc(name)}`, ttl);
-    if (!j) return null;
-    return mapHszToTdx(j, routeUID, sor);
-  } catch (e) {
-    return null;
-  }
-}
+// 2026-11-30：hszRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 function mapTcgoToTdx(j, routeUID, sor) {
   if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
   try {
@@ -970,16 +913,7 @@ function mapTcgoToTdx(j, routeUID, sor) {
     return null;
   }
 }
-async function tcgoRouteEta(routeUID, name, sor, ttl = 15000) {
-  if (!sor || !Array.isArray(sor) || !sor.length) return null;
-  try {
-    const j = await odMemoGet(`/tcgo?route=${enc(routeUID)}&name=${enc(name)}`, ttl);
-    if (!j) return null;
-    return mapTcgoToTdx(j, routeUID, sor);
-  } catch (e) {
-    return null;
-  }
-}
+// 2026-11-30：tcgoRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 function mapTnbusToTdx(j, routeUID, sor) {
   if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
   try {
@@ -1077,16 +1011,7 @@ function mapTnbusToTdx(j, routeUID, sor) {
     return null;
   }
 }
-async function tnbusRouteEta(routeUID, name, sor, ttl = 15000) {
-  if (!sor || !Array.isArray(sor) || !sor.length) return null;
-  try {
-    const j = await odMemoGet(`/tnbus?route=${enc(routeUID)}&name=${enc(name)}`, ttl);
-    if (!j) return null;
-    return mapTnbusToTdx(j, routeUID, sor);
-  } catch (e) {
-    return null;
-  }
-}
+// 2026-11-30：tnbusRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 function mapTwhToTdx(j, routeUID, sor) {
   if (!j || j.empty || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
   try {
@@ -1191,16 +1116,7 @@ function mapTwhToTdx(j, routeUID, sor) {
     return null;
   }
 }
-async function twhRouteEta(routeUID, name, sor, ttl = 15000) {
-  if (!sor || !Array.isArray(sor) || !sor.length) return null;
-  try {
-    const j = await odMemoGet(`/twh?route=${enc(routeUID)}&name=${enc(name)}`, ttl);
-    if (!j || j.empty) return null;
-    return mapTwhToTdx(j, routeUID, sor);
-  } catch (e) {
-    return null;
-  }
-}
+// 2026-11-30：twhRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 // 金門官網：TDX StopUID = "KIN" + 官網路線 Id + "-" + SID，先用 StopUID 對；對不到再用站名＋站序對方向
 function mapKinbusToTdx(j, routeUID, sor) {
   if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
@@ -1296,63 +1212,11 @@ function kinbusIds(routeUID, sor, stopUIDs) {
   }
   return out.slice(0, 4);
 }
-async function kinbusRouteEta(routeUID, name, sor, stopUIDs, ttl = 15000) {
-  if (!sor || !Array.isArray(sor) || !sor.length) return null;
-  try {
-    const ids = kinbusIds(routeUID, sor, stopUIDs);
-    const j = await odMemoGet(`/kinbus?route=${enc(routeUID)}&name=${enc(name)}${ids.length ? `&ids=${ids.join(",")}` : ""}`, ttl);
-    if (!j) return null;
-    return mapKinbusToTdx(j, routeUID, sor);
-  } catch (e) {
-    return null;
-  }
-}
-async function taoRouteEta(routeUID, ttl = 15000) {
-  try {
-    const j = await odMemoGet(`/tyebus?route=${enc(routeUID)}`, ttl);
-    return j && Array.isArray(j.list) ? j : null;
-  } catch (e) { return null; }
-}
-async function routeEtas(b) {   // 規劃結果用：同 TDX 路線預估到站的格式
-  const jl = await jisuRouteEta(b.routeUID);   // v2.60.24：先讀自建即時
-  if (jl) return jl.list;
-  if (isThbR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await thbRouteEta(b.routeUID, b.dirNum === 1 ? 1 : 0, sor);
-    if (official) return official.list;
-  }
-  if (isCitybusR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await citybusRouteEta(b.routeUID, b.route, sor);
-    if (official) return official.list;
-  }
-  if (isHszR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await hszRouteEta(b.routeUID, b.route, sor);
-    if (official) return official.list;
-  }
-  if (isTxgR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await tcgoRouteEta(b.routeUID, b.route, sor);
-    if (official) return official.list;
-  }
-  if (isTnnR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await tnbusRouteEta(b.routeUID, b.route, sor);
-    if (official) return official.list;
-  }
-  if (isKhhR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await twhRouteEta(b.routeUID, b.route, sor);
-    if (official) return official.list;
-  }
-  if (isKinR(b.routeUID)) {
-    const k = routeKind(b.routeUID), sor = k ? await sorOf(k, b.route, b.routeUID).catch(() => []) : [];
-    const official = await kinbusRouteEta(b.routeUID, b.route, sor);
-    if (official) return official.list;
-  }
-  if (isTpeR(b.routeUID) || isNwtR(b.routeUID)) return [];   // v2.60.31：雙北不再問雙北官網路線到站；自建 /live/route 已在前面試過
-  return [];
+// 2026-11-30：kinbusRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
+// 2026-11-30：taoRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
+async function routeEtas(b) {   // 規劃結果用：同 TDX 路線預估到站的格式；2026-11-30：只用自建即時，不再問官網
+  const jl = await jisuRouteEta(b.routeUID);
+  return jl ? jl.list : [];
 }
 
 const NEAR_OFFICIAL_MAX = 8;
@@ -1392,68 +1256,10 @@ function applyOfficialHit(r, hit, src) {
   }
 }
 
-async function fetchOfficialRoute(routeUID, name, items = [], sor = null, fresh = false) {
+async function fetchOfficialRoute(routeUID, name, items = [], sor = null, fresh = false) {   // 2026-11-30：只用自建 /live/route，不再問各縣市官網（使用者：只讀 OTP 與自建 JSON）
   const ttl = fresh ? 0 : 15000;
   const jl = await jisuRouteEta(routeUID, ttl).catch(() => null);
-  if (jl && Array.isArray(jl.list) && jl.list.length) return { ...jl, src: jl.src || "jisu-live" };
-  let res = null;
-  if (isTpeR(routeUID) || isNwtR(routeUID)) {
-    res = null;   // v2.60.31：雙北只用自建 /live/route（上面已試過），不再問雙北官網路線到站
-  } else if (isTaoR(routeUID)) {
-    res = await taoRouteEta(routeUID, ttl);
-    if (res) res.src = res.src || "tyebus";
-  } else if (isTnnR(routeUID)) {
-    res = await jisuRouteEta(routeUID, ttl);
-    if (res && Array.isArray(res.list) && res.list.length) {
-      res.src = res.src || "jisu-live";
-    } else {
-      if (!sor) {
-        sor = sorMem.get("uid|" + routeUID);
-        if (!sor) {
-          const k = routeKind(routeUID), c = k && await IDB.get(`sor|${k.path}|${name}`).catch(() => null);
-          sor = c && c.d;
-        }
-      }
-      res = await tnbusRouteEta(routeUID, name, sor, ttl);
-      if (res) res.src = res.src || "tnbus";
-    }
-  } else {
-    if (!sor) {
-      sor = sorMem.get("uid|" + routeUID);
-      if (!sor) {
-        const k = routeKind(routeUID), c = k && await IDB.get(`sor|${k.path}|${name}`).catch(() => null);
-        sor = c && c.d;
-      }
-    }
-    if (isThbR(routeUID)) {
-      const dirNum = items[0] ? dirOf(items[0]) : 0;
-      const rows = (sor || []).filter(x => x.RouteUID === routeUID && (items.length === 0 || items.some(r => (x.Direction === 1 ? 1 : 0) === dirOf(r) && (x.Stops || []).some(s => s.StopUID === stopOf(r)))));
-      let subs = thbSubs(routeUID, dirNum, rows.length ? rows : (sor || []));
-      if (!subs.length && items.length) {
-        subs = [...new Set(items.map(r => r.SubRouteUID || r.sub).filter(Boolean))];
-      }
-      if (subs.length) {
-        try { res = await odMemoGet(`/thb?sub=${subs.join(",")}&route=${routeUID}`, ttl); } catch (e) {}
-      }
-      if (res) res.src = res.src || "thb";
-    } else if (isCitybusR(routeUID)) {
-      res = await citybusRouteEta(routeUID, name, sor, ttl);
-      if (res) res.src = res.src || "citybus";
-    } else if (isHszR(routeUID)) {
-      res = await hszRouteEta(routeUID, name, sor, ttl);
-      if (res) res.src = res.src || "hszbus";
-    } else if (isTxgR(routeUID)) {
-      res = await tcgoRouteEta(routeUID, name, sor, ttl);
-      if (res) res.src = res.src || "tcgo";
-    } else if (isKhhR(routeUID)) {
-      res = await twhRouteEta(routeUID, name, sor, ttl);
-      if (res) res.src = res.src || "twh";
-    } else if (isKinR(routeUID)) {
-      res = await kinbusRouteEta(routeUID, name, sor, items.map(stopOf), ttl);
-      if (res) res.src = res.src || "kinbus";
-    }
-  }
-  return res && Array.isArray(res.list) ? res : null;
+  return jl && Array.isArray(jl.list) && jl.list.length ? { ...jl, src: jl.src || "jisu-live" } : null;
 }
 
 // 使用者正在看的那幾條線（公車卡展開、站牌小視窗）：官方即時來源只補最快前四條
@@ -3007,43 +2813,14 @@ function pageAfter(path, j) {
   if (h.v && h.v.empty) return pageLive("empty");
   return pageLive("none");
 }
-async function routePageLive(routeUID, route, dirNum, sor, fresh = false) {
+async function routePageLive(routeUID, route, dirNum, sor, fresh = false) {   // 2026-11-30：全部縣市只用自建 /live/route；沒有就由呼叫端補雲端時刻表，不再問各縣市官網
   const ttl = fresh ? 0 : 15000;
-  const jl = await jisuRouteEta(routeUID, ttl);   // v2.60.24：先讀自建即時
+  const jl = await jisuRouteEta(routeUID, ttl);
   if (jl) return { ...jl, live: "ok" };
-  if (isTpeR(routeUID) || isNwtR(routeUID)) {   // v2.60.31：雙北只用自建 /live/route，不再問雙北官網路線到站；沒有就由呼叫端補雲端時刻表
-    const b = odMemo.get(`/live/route?route=${enc(routeUID)}`);
-    if (b && b.v && b.v.empty) return pageLive("empty");
-    if (!b) return pageLive("fail");
-    return pageLive("none");
-  }
-  if (!sor || !Array.isArray(sor) || !sor.length) return pageLive("none");
-  if (isTaoR(routeUID)) {
-    const path = `/tyebus?route=${enc(routeUID)}`;
-    return pageAfter(path, await taoRouteEta(routeUID, ttl));
-  }
-  if (isThbR(routeUID)) {
-    const subs = thbSubs(routeUID, dirNum, sor);
-    if (!subs.length) return pageLive("none");
-    const path = `/thb?sub=${subs.join(",")}&route=${routeUID}`;
-    return pageAfter(path, await thbRouteEta(routeUID, dirNum, sor, ttl));
-  }
-  if (isCitybusR(routeUID)) {
-    if (!citybusStops(routeUID, sor)) return pageLive("none");
-    const subs = [...new Set((sor || []).filter(x => x.RouteUID === routeUID && x.SubRouteUID).map(x => x.SubRouteUID))].slice(0, 8).join(",");
-    const path = `/citybus?route=${enc(routeUID)}&name=${enc(route)}&stops=${enc(citybusStops(routeUID, sor))}${subs ? "&subs=" + enc(subs) : ""}`;
-    return pageAfter(path, await citybusRouteEta(routeUID, route, sor, ttl));
-  }
-  if (isHszR(routeUID)) return pageAfter(`/hszbus?route=${enc(routeUID)}&name=${enc(route)}`, await hszRouteEta(routeUID, route, sor, ttl));
-  if (isTxgR(routeUID)) return pageAfter(`/tcgo?route=${enc(routeUID)}&name=${enc(route)}`, await tcgoRouteEta(routeUID, route, sor, ttl));
-  if (isTnnR(routeUID)) return pageAfter(`/tnbus?route=${enc(routeUID)}&name=${enc(route)}`, await tnbusRouteEta(routeUID, route, sor, ttl));
-  if (isKhhR(routeUID)) return pageAfter(`/twh?route=${enc(routeUID)}&name=${enc(route)}`, await twhRouteEta(routeUID, route, sor, ttl));
-  if (isKinR(routeUID)) {
-    const ids = kinbusIds(routeUID, sor);
-    const path = `/kinbus?route=${enc(routeUID)}&name=${enc(route)}${ids.length ? `&ids=${ids.join(",")}` : ""}`;
-    return pageAfter(path, await kinbusRouteEta(routeUID, route, sor, null, ttl));
-  }
-  return pageAfter(`/live/route?route=${enc(routeUID)}`, null);
+  const b = odMemo.get(`/live/route?route=${enc(routeUID)}`);
+  if (b && b.v && b.v.empty) return pageLive("empty");
+  if (!b) return pageLive("fail");
+  return pageLive("none");
 }
 async function routeView({ routeUID, route, dirNum = 0, stopUID, stopName, fresh = false }) {
   routeUID = String(routeUID || "").replace(/^TW[:_]/i, "").replace(/_[01]$/, "");
