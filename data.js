@@ -6818,7 +6818,7 @@ function placeSave(c) {
 // 補救（heal）時：雲端名單也找不到要的站名，才帶 FRESH 問 TDX
 async function cloudCityStops(city) {
   const j = await odGet(`/od/citystops?city=${city}`).catch(() => null);
-  return j && Array.isArray(j.d) && j.d.length ? j.d.map(x => ({ StopUID: x[0], StopName: { Zh_tw: x[1] }, StopPosition: { PositionLat: x[2], PositionLon: x[3] } })) : null;
+  return j && Array.isArray(j.d) && j.d.length ? j.d.map(x => ({ StopUID: x[0], StopName: { Zh_tw: x[1] }, StopPosition: { PositionLat: x[2], PositionLon: x[3] }, ...(x[4] ? { StationID: x[4] } : {}) })) : null;
 }
 async function placeStops(city, heal, want) {
   let l = await cloudCityStops(city);
@@ -6903,7 +6903,7 @@ async function viewportCityData({ city }) {
   if (vpCityMem[city] && (!vpCityMem[city]._empty || Date.now() - vpCityMem[city].t < 60000)) return vpCityMem[city];
   if (vpCityJobs[city]) return vpCityJobs[city];
   return vpCityJobs[city] = (async () => {
-    const idbKey = "vp|" + city;
+    const idbKey = "vp2|" + city;   // v2.60.38：站牌改帶站群代碼，舊的 vp| 快取不再讀（會被一般淘汰清掉）
     const cached = await IDB.get(idbKey).catch(() => null);
     if (cached && cached.t && Date.now() - cached.t < 24 * 3600000 && (cached.stops?.length || cached.bikes?.length)) {
       return vpCityMem[city] = cached;
@@ -6922,8 +6922,10 @@ async function viewportCityData({ city }) {
       if (!name || !p || !isFinite(p.PositionLat) || !isFinite(p.PositionLon)) continue;
       let arr = byName.get(name);
       if (!arr) byName.set(name, arr = []);
-      if (arr.some(q => haversine(q[2], q[3], p.PositionLat, p.PositionLon) <= 28)) continue;
+      // v2.60.38：同一站群（同一站的多處停靠區，例：捷運淡水站中正東路北側兩處）只留一個點
+      if (arr.some(q => (s.StationID && q[4] === s.StationID) || haversine(q[2], q[3], p.PositionLat, p.PositionLon) <= 28)) continue;
       const rec = [s.StopUID || "", name, r5(p.PositionLat), r5(p.PositionLon)];
+      if (s.StationID) rec[4] = s.StationID;
       arr.push(rec);
       stops.push(rec);
     }
