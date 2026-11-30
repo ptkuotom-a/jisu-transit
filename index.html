@@ -2254,7 +2254,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.34';   // 要跟 sw.js 的 VERSION（jisu-v2.60.34）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.36';   // 要跟 sw.js 的 VERSION（jisu-v2.60.36）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -2330,6 +2330,32 @@ function eta(r) {
   return { t: ({2:'不停靠',3:'末班駛離',4:'今日停駛'})[r.status] || '無資料', k:'off' };
 }
 const etaRank = r => r.status === 0 && r.sec != null ? r.sec : r.status === 1 ? 1e6 : 2e6 + (r.status ?? 9);
+// v2.60.36：站牌卡同名路線合併（例：602、602中興天母發半趟、602大南天母發半趟 → 一列「602 往 北投」，顯示最快的那班）。
+// 依路線主名分組；有目的地的依目的地分方向；沒目的地的併入同方向（dirNum）有目的地的那列，帶附註的子路線找不到同方向就併入第一個方向。
+function mergeStopRoutes(list) {
+  const sp = r => window.splitBusRouteName ? window.splitBusRouteName(r.route) : { name: r.route || '', note: '' };
+  const sorted = [...(list || [])].sort((a, b) => etaRank(a) - etaRank(b)), groups = new Map();
+  for (const r of sorted) { const k = sp(r).name || r.route || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  const out = [];
+  for (const [k, g] of groups) {
+    const withDest = g.filter(r => r.dest), buckets = new Map();
+    for (const r of g) {
+      let bk;
+      if (r.dest) bk = 'd:' + r.dest;
+      else {
+        const same = withDest.find(x => (x.dirNum ?? 0) === (r.dirNum ?? 0)) || ((r.routeNote || sp(r).note) ? withDest[0] : null);
+        bk = same ? 'd:' + same.dest : 'n:' + (r.dirNum ?? 0);
+      }
+      if (!buckets.has(bk)) buckets.set(bk, []);
+      buckets.get(bk).push(r);
+    }
+    for (const b of buckets.values()) {
+      const best = b[0], main = b.find(r => r.dest && !(r.routeNote || sp(r).note)) || b.find(r => r.dest) || best;
+      out.push(b.length === 1 ? best : { ...best, route: k, routeNote: '', dest: main.dest || best.dest || '', merged: b.length });
+    }
+  }
+  return out.sort((a, b) => etaRank(a) - etaRank(b));
+}
 const etaPill = r => { const e = eta(r); return `<span class="eta ${e.k}">${esc(e.t)}</span>`; };
 function bikeCls(n, status) { if (status != null && status !== 1) return 'c-off'; if (n == null) return 'c-off'; if (n === 0) return 'c-bad'; if (n <= 3) return 'c-warn'; return 'c-ok'; }
 function bikeSrcNote(bikes) {
@@ -4051,7 +4077,7 @@ function vSearch() {
 function filterQ(list, f) { const q = S.q.trim().toLowerCase(); return q ? list.filter(x => f(x).toLowerCase().includes(q)) : list; }
 function busComboCard(s) {
   const valid = (s.routes || []).filter(r => r.routeUID && !r.noRoutes);
-  const rs = [...valid].sort((a,b) => etaRank(a) - etaRank(b));
+  const rs = mergeStopRoutes(valid);
   const topR = rs[0];
   // 2026-11-30：路線標籤只顯示主名（602中興天母發半趟→602、508區(三重)→508區），同名合併成一個
   const shortNm = n => (window.splitBusRouteName ? window.splitBusRouteName(n).name : n) || n;
@@ -4213,7 +4239,7 @@ function busStopHeading(s) {
 }
 function stopBlock(s, limit) {
   const valid = (s.routes || []).filter(r => r.routeUID && !r.noRoutes);
-  const rs = [...valid].sort((a,b) => etaRank(a) - etaRank(b));
+  const rs = mergeStopRoutes(valid);
   const shown = limit ? rs.slice(0, limit) : rs;
   const body = rs.length
     ? shown.map(r => {
@@ -6640,7 +6666,7 @@ function openSheet(html, opts) {
 function closeSheet() { const seq = sheetSeq, w = $('#sheetWrap'), sh = $('#sheet'); w.classList.remove('open'); setTimeout(() => { if (seq !== sheetSeq) return; w.hidden = true; S.sheet = null; if (sh) { sh.style.transform = ''; sh.style.transition = ''; sh.style.minHeight = ''; } if (mpMap) { mpMap.remove(); mpMap = null; } if (typeof window.__ssResumeIfReady === 'function') window.__ssResumeIfReady(); }, 250); }
 function stopSheet(s, nwtDone) {
   S.sheet = { type:'stop', s };
-  const rCount = (s.routes || []).filter(r => r.routeUID && !r.noRoutes).length;
+  const rCount = mergeStopRoutes((s.routes || []).filter(r => r.routeUID && !r.noRoutes)).length;
   openSheet(`<h2>${esc(s.name)}${sideTag(s)}</h2><div class="addr">距離${distTxt(s.dist)}，${rCount}條路線</div>` +
     stopBlock(s, 0).replace(/<div class="stop.*?>/,'<div class="stop" style="background:none;border:0;padding:0">').replace(/<div class="stop-h">[\s\S]*?<\/div>/, '') +
     (s.lat ? `<div class="btns" style="grid-template-columns:1fr"><button class="btn pri" data-act="nav" data-lat="${s.lat}" data-lon="${s.lon}">${I.nav}步行前往</button></div>` : ''));
@@ -10206,7 +10232,7 @@ async function demo(action, p) {
 
   /* ======================= 3 公車站／軌道車站區塊 ======================= */
   const favOf = (s, r) => ({ routeUID: r.routeUID, route: r.route, dirNum: r.dirNum ?? 0, stopUID: r.stopUID, stopName: s.name, dest: r.dest || destTxt(r) });
-  const stopRoutes = s => [...(s.routes || []).filter(r => r.routeUID && !r.noRoutes)].sort((a, b) => etaRank(a) - etaRank(b));
+  const stopRoutes = s => mergeStopRoutes((s.routes || []).filter(r => r.routeUID && !r.noRoutes));
   function stopHtml(s) {
     const rs = stopRoutes(s), first = rs[0], fe = first ? eta(first) : null;
     const allFav = rs.length && rs.every(r => isFavBus(favOf(s, r)));
