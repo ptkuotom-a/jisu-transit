@@ -4295,7 +4295,17 @@ async function s2sBatchRun({ shouldPause, onTick } = {}) {
 // ---------- JT-20261108-03：站間時間「雲端唯讀」資料層入口（規劃用；只讀雲端，不打 TDX；來源有效期只供參考，不拒讀）----------
 const s2sMem = new Map();
 
-async function s2sMetaFetch(proxy, s, c) {
+// v2.60.39：同一縣市同時只打一次 /bus/s2s/meta（規劃時多條路線平行查會撞在一起），結果 30 秒內共用
+const s2sMetaJobs = new Map();
+function s2sMetaFetch(proxy, s, c) {
+  const k = c || "", h = s2sMetaJobs.get(k);
+  if (h && (h.pending || Date.now() - h.t < 30000)) return h.p;
+  const job = { t: Date.now(), pending: true, p: null };
+  job.p = s2sMetaFetch0(proxy, s, c).then(v => { job.pending = false; job.t = Date.now(); return v; }, e => { s2sMetaJobs.delete(k); throw e; });
+  s2sMetaJobs.set(k, job);
+  return job.p;
+}
+async function s2sMetaFetch0(proxy, s, c) {
   let r;
   try {
     r = await fetchT(proxy + "/bus/s2s/meta?c=" + enc(c || ""), 30000, { headers: { "x-session": s.token } });
@@ -8358,7 +8368,7 @@ async function ownPlan({ o, d, modes, yb, walk, when, time }) {
   }
 }
 async function otpEnrichRail(routes) {
-  for (const r of routes || []) {
+  await Promise.all((routes || []).map(async r => {   // v2.60.39：各方案平行查
     for (const l of r.legs || []) {
       if (l.kind === "transit" && (l.mode === "tra" || l.mode === "thsr" || l.mode === "mrt" || l.mode === "lrt")) {
         const p0 = tms(l.from && l.from.time), a0 = tms(l.to && l.to.time);
@@ -8406,12 +8416,12 @@ async function otpEnrichRail(routes) {
         }
       }
     }
-  }
+  }));
 }
 
 async function otpCalibrateBus(routes) {
   const sbn = typeof splitBusRouteName === "function" ? splitBusRouteName : v => ({ name: String(v || "").trim(), note: "" });
-  for (const r of routes || []) {
+  await Promise.all((routes || []).map(async r => {   // v2.60.39：各方案平行查（同一方案內仍依序，後段要接前段時間）
     for (let idx = 0; idx < (r.legs || []).length; idx++) {
       const l = r.legs[idx];
       if (l.kind !== "transit" || l.mode !== "bus") continue;
@@ -8519,7 +8529,7 @@ async function otpCalibrateBus(routes) {
         r.dur = Math.max(1, Math.round((r.end - r.start) / 60000));
       }
     }
-  }
+  }));
 }
 
 // v2.60.14（第 4 條）：為 OTP 公車段補齊同向所有經過路線（起點站→迄點站同方向站序，絕不放反方向；不呼叫 TDX、沿用既有的 200m/300m 併站規則）
@@ -8560,12 +8570,15 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
     return -1;
   };
 
+  // v2.60.39：繞經端點再折返的路線（例：947 先經竿蓁林→淡水站→再經竿蓁林往板橋），上車站要取「下車站之前最後一次經過」，
+  // 否則會變成先坐去淡水再坐回來。
   const seqMatch = (st, l) => {
     if (!Array.isArray(st) || st.length < 2) return null;
-    const bi = matchStopIdx(st, 0, l.stopUID, l.from, 200);
+    let bi = matchStopIdx(st, 0, l.stopUID, l.from, 200);
     if (bi < 0) return null;
     const ai = matchStopIdx(st, bi + 1, l.toStopUID, l.to, 300);
     if (ai <= bi) return null;
+    for (let nb = matchStopIdx(st, bi + 1, l.stopUID, l.from, 200); nb > bi && nb < ai; nb = matchStopIdx(st, nb + 1, l.stopUID, l.from, 200)) bi = nb;
     return { bi, ai };
   };
 
@@ -8630,7 +8643,7 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
     return mine;
   };
 
-  for (const r of routes) {
+  await Promise.all(routes.map(async r => {   // v2.60.39：各方案平行查（同一方案內仍依序）
     for (let legIdx = 0; legIdx < (r.legs || []).length; legIdx++) {
       const l = r.legs[legIdx];
       if (l.kind !== "transit" || l.mode !== "bus" || !l.from || !l.to) continue;
@@ -8706,7 +8719,15 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
       if (l.from.lat != null && l.from.lon != null && (wantLive || candByKey.size <= 1)) {
         const nKey = `${(+l.from.lat).toFixed(4)},${(+l.from.lon).toFixed(4)}`;
         if (!nearMemo.has(nKey)) {
-          nearMemo.set(nKey, busNearEta((+l.from.lat).toFixed(4), (+l.from.lon).toFixed(4), 200, "main", "", null, false).catch(() => []));
+          // v2.60.39：只要上車站附近 200 公尺的站牌（OTP）＋這些站牌的自建即時（/live/stops 一次），不再走開機附近那套（會下載時刻表分片）
+          nearMemo.set(nKey, (async () => {
+            const o = await otpNearStops((+l.from.lat).toFixed(4), (+l.from.lon).toFixed(4), 200, false).catch(() => null);
+            const ids = ((o && o.d) || []).map(a => a[0]).filter(Boolean).slice(0, 60);
+            if (l.stopUID && !ids.includes(l.stopUID)) ids.unshift(l.stopUID);
+            if (!ids.length) return [];
+            const j = await jisuStopsEta(ids, 15000).catch(() => null);
+            return (j && j.list) || [];
+          })().catch(() => []));
         }
         const nearRows = await nearMemo.get(nKey);
         const missingUids = [];
@@ -8766,6 +8787,8 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
 
       // 查詢非 TDX 即時（僅 wantLive 且候選缺即時秒數時，依路線UID去重）
       const extraList = [...candByKey.values()];
+      const nearRouteUids = new Set([...nearEtaMap.keys()].map(k => k.split("|")[0]));
+      let routeEtaBudget = 4;   // v2.60.39：自建即時（/live/stops）已有的路線不再逐條查；沒有的最多再查 4 條
       if (wantLive) {
         await Promise.all(extraList.map(async c => {
           const spC = c.cityList ? splitBusWithIdx(c.rawName, c.cityList) : splitBusRouteName(c.rawName);
@@ -8776,7 +8799,7 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
             const ex = mergedByNorm.get(spC.name);
             if (ex.next && ex.next.src === "live" && ex.next.sec != null) liveSec = ex.next.sec;
           }
-          if (liveSec == null) {
+          if (liveSec == null && !nearRouteUids.has(c.uid) && routeEtaBudget-- > 0) {
             try {
               const etas = await etaMemo(etaMemoMap, { routeUID: c.uid, route: spC.name, dirNum: c.dir });
               const hit = (etas || []).filter(t => t.RouteUID === c.uid && t.StopUID === bUid && etaDirOk(t, c.dir, c.uid) && (t.StopStatus ?? 0) === 0 && typeof t.EstimateTime === "number")
@@ -8826,6 +8849,7 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
         const bUid = uidOfS(stopB), aUid = uidOfS(stopA);
         const bPos = posOfS(stopB), aPos = posOfS(stopA);
         const rideSec = rideSecOf(c.st, c.bi, c.ai, l.dur);
+        if (l.dur && rideSec > Math.max(l.dur * 1.6, l.dur + 900)) continue;   // v2.60.39：比 OTP 原段長太多（繞端點折返等）不列
 
         let depMs = null, next = null, timeSrc = "sor";
         if (c.liveSec != null) {
@@ -8995,7 +9019,7 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
       if (nextAlts.length > 1) l.alts = nextAlts;
       else if (nextAlts.length === 1 && Array.isArray(l.alts)) l.alts = nextAlts;
     }
-  }
+  }));
 }
 
 // v2.60.7：OpenTripPlanner（經 Worker POST /otp/plan，要登入）：全國時刻表＋YouBike 即時車位。
@@ -9009,8 +9033,22 @@ async function otpPlanTry({ o, d, modes, yb, when, time }) {
   try { j = await authedPost("/otp/plan", { o: { lat: +o.lat, lon: +o.lon }, d: { lat: +d.lat, lon: +d.lon }, time: t, arr: isArr, yb: !!yb, t: (modes || []).map(String), oName: o.name || "", dName: d.name || "" }, OTP_MS); }
   catch (e) { console.warn("otp plan", e && (e.status || e.message)); return null; }
   if (!j || j.result !== "success" || !j.data || !Array.isArray(j.data.routes)) return null;
-  const out0 = planClean(j.data.routes, yb).filter(r => !r.approx);
-  if (!out0.length) { const e = []; e.otpEmpty = true; return e; }   // 2026-11-29：OTP 正常回應但 0 條（多半是深夜已無接駁）——和錯誤分開，planRoutes 改查明早
+  const out00 = planClean(j.data.routes, yb).filter(r => !r.approx);
+  if (!out00.length) { const e = []; e.otpEmpty = true; return e; }
+  // v2.60.39：拿掉「回頭路」：後面某段車又經過前面某段的上車點（或出發點）300 公尺內。
+  // 例：竿蓁林先往北搭到捷運淡水站、再搭 947／873 往南經過竿蓁林——直接在竿蓁林上車就好。全部都是回頭路時保留原樣。
+  const backtrack = r => {
+    const L = r.legs || [], starts = [];
+    for (const l of L) {
+      const pts = [l.from, ...((l.kind === "transit" && Array.isArray(l.stops)) ? l.stops : []), l.to].filter(p => p && p.lat != null);
+      // 只算「已經離開 600 公尺以上又被車帶回來」：上車點本身離那個點要超過 600 公尺，避免剛上車、車還在出發地附近就誤判
+      if (l.kind === "transit" && pts.length > 1 && starts.some(q => haversine(q[0], q[1], pts[0].lat, pts[0].lon) > 600 && pts.slice(1).some(p => haversine(q[0], q[1], p.lat, p.lon) <= 300))) return true;
+      if (l.from && l.from.lat != null) starts.push([l.from.lat, l.from.lon]);
+    }
+    return false;
+  };
+  const out0 = out00.filter(r => !backtrack(r));
+  if (!out0.length) out0.push(...out00);   // 2026-11-29：OTP 正常回應但 0 條（多半是深夜已無接駁）——和錯誤分開，planRoutes 改查明早
   if (typeof otpEnrichRail === "function") await otpEnrichRail(out0).catch(e => console.warn("otpEnrichRail", e));
   if (typeof otpCalibrateBus === "function") await otpCalibrateBus(out0).catch(e => console.warn("otpCalibrateBus", e));
   const out = (typeof BusDirect !== "undefined" && typeof BusDirect.mergeBusAlts === "function")
@@ -10201,7 +10239,8 @@ async function planBusMatch(leg) {
           if (i >= 0 || !p || p.lat == null) return i;
           let bd = 250; st.forEach((x, j) => { const q = x.P; if (j < from || !q) return; const dd = haversine(p.lat, p.lon, q[0], q[1]); if (dd < bd) { bd = dd; i = j; } }); return i;
         };
-        const bi = at(leg.stopUID, leg.from, 0), ai = bi >= 0 ? at(leg.toStopUID, leg.to, bi + 1) : -1;
+        let bi = at(leg.stopUID, leg.from, 0); const ai = bi >= 0 ? at(leg.toStopUID, leg.to, bi + 1) : -1;
+        if (ai > bi) for (let nb = at(leg.stopUID, leg.from, bi + 1); nb > bi && nb < ai; nb = at(leg.stopUID, leg.from, nb + 1)) bi = nb;   // v2.60.39：折返路線取下車前最後一次經過
         const sc = bi < 0 ? 9 : ai > bi ? 0 : 1;
         if (sc < 9 && (!best || sc < best.sc)) best = { sc, dirNum: dir.Direction === 1 ? 1 : 0, stopUID: st[bi].StopUID, stopName: nm(st[bi]), alightUID: ai > 0 ? st[ai].StopUID : null };
       }
@@ -10245,7 +10284,8 @@ async function planBusMatch(leg) {
         const st = dir.Stops || [], nm = x => (x.StopName && x.StopName.Zh_tw) || "";
         // 先比站名；對不到（例如「國光客運臺北車站」vs「臺北車站(東三門)」）再用座標找250m內最近的站
         const at = (p, from) => { let i = st.findIndex((x, j) => j >= from && pn(nm(x)) === pn(p.name)); if (i >= 0 || p.lat == null) return i; let bd = 250; st.forEach((x, j) => { const q = x.P; if (j < from || !q) return; const dd = haversine(p.lat, p.lon, q[0], q[1]); if (dd < bd) { bd = dd; i = j; } }); return i; };
-        const bi = at(leg.from, 0), ai = bi >= 0 ? at(leg.to, bi + 1) : -1;
+        let bi = at(leg.from, 0); const ai = bi >= 0 ? at(leg.to, bi + 1) : -1;
+        if (ai > bi) for (let nb = at(leg.from, bi + 1); nb > bi && nb < ai; nb = at(leg.from, nb + 1)) bi = nb;   // v2.60.39：折返路線取下車前最後一次經過
         const sc = bi < 0 ? 9 : ai > bi ? 0 : 1;
         if (sc < 9 && (!best || sc < best.sc)) best = { sc, dirNum: dir.Direction === 1 ? 1 : 0, stopUID: st[bi].StopUID, stopName: nm(st[bi]), alightUID: ai > 0 ? st[ai].StopUID : null };
       }
