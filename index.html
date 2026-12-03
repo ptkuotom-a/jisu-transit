@@ -1488,6 +1488,15 @@ body[data-bar-exp="1"] .bar-grab-btn i,
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.eta.lsig{display:inline-flex;align-items:center;gap:6px;background:none;min-width:0;padding:4px 2px;color:var(--lime);font-weight:900;font-size:17px;animation:none;white-space:nowrap}
+.eta.lsig b{font-weight:900}
+.eta.lsig .sig-anim{width:18px;height:18px;flex:none;color:var(--warn)}
+.eta.lsig .lsig-late{font-size:11px;font-weight:700;color:var(--warn);margin-left:-2px}
+.sig-anim .sig1{animation:sigWave 1.6s ease-in-out infinite}
+.sig-anim .sig2{animation:sigWave 1.6s ease-in-out .35s infinite}
+@keyframes sigWave{0%,100%{opacity:.25}40%{opacity:1}}
+@media (prefers-reduced-motion: reduce){.sig-anim .sig1,.sig-anim .sig2{animation:none;opacity:1}}
+.ft-live-eta .sig-anim{width:14px;height:14px;color:var(--warn)}
 .ft-live-eta {
   flex: none;
   display: inline-flex;
@@ -2255,7 +2264,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.42';   // 要跟 sw.js 的 VERSION（jisu-v2.60.42）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.43';   // 要跟 sw.js 的 VERSION（jisu-v2.60.43）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -2357,7 +2366,7 @@ function mergeStopRoutes(list) {
   }
   return out.sort((a, b) => etaRank(a) - etaRank(b));
 }
-const etaPill = r => { const e = eta(r); return `<span class="eta ${e.k}">${esc(e.t)}</span>`; };
+const etaPill = r => { const e = eta(r); return r && r.status === 0 && r.sec != null && !r.loading ? liveEta(esc(e.t)) : `<span class="eta ${e.k}">${esc(e.t)}</span>`; };
 function bikeCls(n, status) { if (status != null && status !== 1) return 'c-off'; if (n == null) return 'c-off'; if (n === 0) return 'c-bad'; if (n <= 3) return 'c-warn'; return 'c-ok'; }
 function bikeSrcNote(bikes) {
   const src = new Set((bikes || []).map(b => b && b.src).filter(Boolean)), out = [];
@@ -4099,7 +4108,7 @@ function busComboCard(s) {
         <div class="ft-combo-sub-title">${esc(destTxt(topR))}</div>
         <div class="ft-combo-sub-desc">${esc(s.name)}・共 ${rs.length} 條路線停靠</div>
       </span>
-      <span class="ft-live-eta">${I.signal}${esc(e.t)}</span>
+      <span class="ft-live-eta">${topR && topR.status === 0 && topR.sec != null ? SIG_ANIM : I.signal}${esc(e.t)}</span>
     </button>` : ''}
   </div>`;
 }
@@ -5439,6 +5448,9 @@ async function loadRail(auto) {
 // 右側倒數膠囊：即時／表定／估算都同一種樣式，只換下方小字
 const RAIL_SOON_MIN = 3; // 台鐵即將到站時間（分），可調整
 const cdTxt = m => m >= 60 ? `${Math.floor(m / 60)}時${m % 60 ? `${m % 60}分` : ''}` : `${m}分`;
+// v2.60.43：即時資料一律用「橘色訊號圖示（動畫）＋萊姆色時間」呈現，不再加註「即時」「表定」；誤點仍標「晚N」
+const SIG_ANIM = '<svg class="sig-anim" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><path class="sig1" d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7"/><path class="sig2" d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>';
+const liveEta = (txt, lateMin) => `<span class="eta lsig">${SIG_ANIM}<b>${txt}</b>${lateMin ? `<small class="lsig-late">晚${lateMin}</small>` : ''}</span>`;
 function cdPill(min, tag, o = {}) {
   let txt, k = '';
   if (o.tomorrow) txt = '明日';
@@ -5448,8 +5460,10 @@ function cdPill(min, tag, o = {}) {
   else if (min <= 0) txt = '即將';
   else { txt = cdTxt(min); if (o.live && min <= 3) k = 'soon'; }
   if (o.tra && min != null && min >= 0 && min <= RAIL_SOON_MIN) k = 'hot';
-  if (!o.live && !o.tomorrow && min != null && k !== 'hot') k += ' sch';   // 台鐵即將到站用亮綠底，不加表定的灰白字
-  return `<span class="eta ${k.trim()}">${txt}<small class="ltag${o.late ? ' late' : ''}">${tag}</small></span>`;
+  const lateMin = o.late ? +((/晚(\d+)/.exec(String(tag || '')) || [])[1] || 0) : 0;
+  if ((o.live || o.tra && /即時/.test(String(tag || ''))) && min != null && !o.tomorrow) return liveEta(txt, lateMin);
+  if (!o.live && !o.tomorrow && min != null && k !== 'hot') k += ' sch';   // 台鐵即將到站用亮綠底
+  return `<span class="eta ${k.trim()}">${txt}</span>`;
 }
 const nowMinUI = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 function trainCd(t, isTra = false) {   // 台鐵／高鐵：表定時間＋誤點算倒數
@@ -5458,7 +5472,7 @@ function trainCd(t, isTra = false) {   // 台鐵／高鐵：表定時間＋誤�
   return cdPill(m, tag, { late: t.delay > 0, tra: isTra });
 }
 function delayPill(t) {
-  if (t.delay == null) return `<span class="delay na">表定</span>`;
+  if (t.delay == null) return '';   // v2.60.43：不加註「表定」
   return t.delay > 0 ? `<span class="delay late">晚${t.delay}分</span>` : `<span class="delay ok">準點</span>`;
 }
 const SEAT_TXT = { ok:'有位', few:'少量', full:'售完' };
@@ -7454,7 +7468,7 @@ function legPill(l, L) {
       else if (l.from && l.from.time) sec = Math.max(0, Math.round((Date.parse(l.from.time + '+08:00') - (lf.at || Date.now())) / 1000));
     }
     if (b.status === 0 && sec != null) return cdPill(Math.floor(sec / 60), '即時', { live:true });
-    if (!lf || !lf.missed) { const e = eta(b); return `<span class="eta off">${esc(e.t)}<small class="ltag">即時</small></span>`; }
+    if (!lf || !lf.missed) { const e = eta(b); return `<span class="eta off">${esc(e.t)}</span>`; }
   }
   if (L && L.pill) return cdPill(L.pill.min, L.pill.tag, { live:L.pill.live, late:L.pill.late });
   if (m0 >= -2 && m0 <= 180) return cdPill(Math.max(0, m0), '規劃');
@@ -10291,10 +10305,9 @@ async function demo(action, p) {
         const r = rs[i], row = rows[i];
         const e = eta(r);
         const pill = row.querySelector('.eta');
-        if (pill) {
-          const nxtCls = `eta ${e.k}`;
-          if (pill.className !== nxtCls) pill.className = nxtCls;
-          if (pill.textContent !== e.t) pill.textContent = e.t;
+        if (pill) {   // v2.60.43：即時用訊號圖示樣式，整顆換掉（不要只改 class／文字）
+          const html = etaPill(r);
+          if (pill.outerHTML !== html) pill.outerHTML = html;
         }
         const sp = window.splitBusRouteName ? window.splitBusRouteName(r.route) : { name: r.route, note: '' };
         const rn = r.routeNote || sp.note || '';
@@ -10386,7 +10399,7 @@ async function demo(action, p) {
       const t = g.trains[0];
       // 2026-11-29：台鐵大字也標準點／誤點（以前只印時刻表時間；誤點車還沒到時看起來像過時的時間）
       const traLate = tra && t.delay > 0 && t.t != null ? ` 預計 ${tClk((t.t + t.delay) % 1440)}` : '';
-      const sub = tra ? `<span class="fx-tinfo">${esc(trInfo(t))}</span><span class="fx-tinfo fx-tdelay">${delayPill(t)}${esc(traLate)}</span>` : (g.src === 'tt' ? '<span class="fx-tinfo">表定</span>' : (carsHtml(t) ? `<span class="fx-tinfo">${carsHtml(t)}</span>` : ''));
+      const sub = tra ? `<span class="fx-tinfo">${esc(trInfo(t))}</span><span class="fx-tinfo fx-tdelay">${delayPill(t)}${esc(traLate)}</span>` : (carsHtml(t) ? `<span class="fx-tinfo">${carsHtml(t)}</span>` : '');
       const crowd = thsrSt ? thsrCrowdLookup(S.railCrowd, thsrSt, thsrTrainRunDirect(thsrSt, t, g), thsrTrainHour(t)) : null;
       if (crowd) thsrShown = true;
       const inner = `<b class="c-ok">${val(t)}</b><span>${head(g, crowd ? thsrCrowdIconHtml(crowd) : '')}</span>${sub}`;
@@ -10397,7 +10410,7 @@ async function demo(action, p) {
     // v2.50.1：完整車站頁拿掉；台鐵／高鐵點一班＝看這班車停靠站，其他只顯示
     const row = (t, g) => tra && t.no ? `<button class="lnk" data-act="trainOpen" data-i="${reg({ kind: D.kind, no: t.no })}">${trainRow(D.kind, r.op, t, r, g)}</button>` : trainRow(D.kind, r.op, t, r, g);
     const rest = G.filter(g => g.trains.length > 1);
-    const restHtml = rest.length ? rest.map(g => `<div class="fx-rdir">${head(g)}${g.src === 'tt' ? '<small style="margin-left:6px;color:var(--muted)">表定（沒有即時資料）</small>' : g.trains.slice(1, 3).some(t => t.tt) ? '<small style="margin-left:6px;color:var(--muted)">含表定</small>' : ''}</div><div class="fx-rlist fx-rnext">${g.trains.slice(1, 3).map(t => row(t, g)).join('')}</div>`).join('') : '';
+    const restHtml = rest.length ? rest.map(g => `<div class="fx-rdir">${head(g)}</div><div class="fx-rlist fx-rnext">${g.trains.slice(1, 3).map(t => row(t, g)).join('')}</div>`).join('') : '';
     if (isThsr && (thsrShown || restHtml.includes('data-thsr-crowd="1"'))) {
       const hm = thsrUpdateHM(S.railCrowd);
       h += `<div class="thsr-crowd-note">圖示是該站、該方向、該時段的「自由座等候」時間預估${hm ? `（高鐵官網 ${esc(hm)} 更新）` : '（高鐵官網）'}，不是這班車對號座擁擠度。</div>`;
