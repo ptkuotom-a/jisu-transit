@@ -567,7 +567,8 @@ html.locked,html.locked body{overflow:hidden}
 .tmain .td.thsr-td .tdn{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .num .fx-thead .thsr-cw,.num .thsr-cw{display:inline-flex;margin-top:0;width:auto}
 .tth .thsr-cw{margin-left:6px}
-.cars-lv{display:inline-flex;align-items:center;gap:2px;margin-left:6px;vertical-align:middle}.cars-lv .car-ic{display:block;width:21px;height:13px}.num .cars-lv,.fx-tinfo .cars-lv{display:inline-flex!important;flex-direction:row;flex-wrap:nowrap;margin-left:0}.num .cars-lv .car-ic{display:block!important;width:20px;height:12.5px;flex:0 0 auto}.num .cars-lv em{display:inline!important}.cars-lv em{font-style:normal;font-size:10.5px;color:var(--muted);margin-right:3px}
+.cars-lv{display:inline-flex;align-items:center;gap:2px;margin-left:6px;vertical-align:middle}.cars-lv .car-ic{display:block;width:21px;height:13px}.td.tdf:has(.cars-lv){flex-wrap:wrap;row-gap:4px}.td.tdf .cars-lv{flex-basis:100%;margin-left:0}   /* v2.60.44：列表的車廂圖示放站名下一行，不擠掉終點站名 */
+.num .cars-lv,.fx-tinfo .cars-lv{display:inline-flex!important;flex-direction:row;flex-wrap:nowrap;margin-left:0}.num .cars-lv .car-ic{display:block!important;width:20px;height:12.5px;flex:0 0 auto}.num .cars-lv em{display:inline!important}.cars-lv em{font-style:normal;font-size:10.5px;color:var(--muted);margin-right:3px}
 .thsr-crowd-note{margin:8px 2px 4px;font-size:12px;line-height:1.45;color:var(--muted)}
 /* v2.35.0 公車目的地篩選 */
 .bf{margin:2px 0 12px;display:flex;gap:10px;align-items:center}
@@ -1488,10 +1489,9 @@ body[data-bar-exp="1"] .bar-grab-btn i,
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.eta.lsig{display:inline-flex;align-items:center;gap:6px;background:none;min-width:0;padding:4px 2px;color:var(--lime);font-weight:900;font-size:17px;animation:none;white-space:nowrap}
-.eta.lsig b{font-weight:900}
-.eta.lsig .sig-anim{width:18px;height:18px;flex:none;color:var(--warn)}
-.eta.lsig .lsig-late{font-size:11px;font-weight:700;color:var(--warn);margin-left:-2px}
+.eta.lsig{position:relative;margin-left:26px;color:var(--lime);white-space:nowrap}
+.eta.lsig.hot{color:var(--ink)}
+.eta.lsig .sig-anim{position:absolute;left:-24px;top:50%;transform:translateY(-50%);width:18px;height:18px;color:var(--warn)}
 .sig-anim .sig1{animation:sigWave 1.6s ease-in-out infinite}
 .sig-anim .sig2{animation:sigWave 1.6s ease-in-out .35s infinite}
 @keyframes sigWave{0%,100%{opacity:.25}40%{opacity:1}}
@@ -2264,7 +2264,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.43';   // 要跟 sw.js 的 VERSION（jisu-v2.60.43）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.44';   // 要跟 sw.js 的 VERSION（jisu-v2.60.44）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -2366,7 +2366,7 @@ function mergeStopRoutes(list) {
   }
   return out.sort((a, b) => etaRank(a) - etaRank(b));
 }
-const etaPill = r => { const e = eta(r); return r && r.status === 0 && r.sec != null && !r.loading ? liveEta(esc(e.t)) : `<span class="eta ${e.k}">${esc(e.t)}</span>`; };
+const etaPill = r => { const e = eta(r); return r && r.status === 0 && r.sec != null && !r.loading ? liveEta(esc(e.t), 0, e.k) : `<span class="eta ${e.k}">${esc(e.t)}</span>`; };
 function bikeCls(n, status) { if (status != null && status !== 1) return 'c-off'; if (n == null) return 'c-off'; if (n === 0) return 'c-bad'; if (n <= 3) return 'c-warn'; return 'c-ok'; }
 function bikeSrcNote(bikes) {
   const src = new Set((bikes || []).map(b => b && b.src).filter(Boolean)), out = [];
@@ -5450,7 +5450,8 @@ const RAIL_SOON_MIN = 3; // 台鐵即將到站時間（分），可調整
 const cdTxt = m => m >= 60 ? `${Math.floor(m / 60)}時${m % 60 ? `${m % 60}分` : ''}` : `${m}分`;
 // v2.60.43：即時資料一律用「橘色訊號圖示（動畫）＋萊姆色時間」呈現，不再加註「即時」「表定」；誤點仍標「晚N」
 const SIG_ANIM = '<svg class="sig-anim" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><path class="sig1" d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7"/><path class="sig2" d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>';
-const liveEta = (txt, lateMin) => `<span class="eta lsig">${SIG_ANIM}<b>${txt}</b>${lateMin ? `<small class="lsig-late">晚${lateMin}</small>` : ''}</span>`;
+// v2.60.44：即時也保留灰底膠囊（和表定同大小，「N分」上下對齊），訊號動畫放在膠囊左側外面；進站中／將到站照舊亮綠底
+const liveEta = (txt, lateMin, k = '') => `<span class="eta lsig${k ? ' ' + k : ''}">${SIG_ANIM}${txt}${lateMin ? `<small class="ltag late">晚${lateMin}</small>` : ''}</span>`;
 function cdPill(min, tag, o = {}) {
   let txt, k = '';
   if (o.tomorrow) txt = '明日';
@@ -5461,7 +5462,7 @@ function cdPill(min, tag, o = {}) {
   else { txt = cdTxt(min); if (o.live && min <= 3) k = 'soon'; }
   if (o.tra && min != null && min >= 0 && min <= RAIL_SOON_MIN) k = 'hot';
   const lateMin = o.late ? +((/晚(\d+)/.exec(String(tag || '')) || [])[1] || 0) : 0;
-  if ((o.live || o.tra && /即時/.test(String(tag || ''))) && min != null && !o.tomorrow) return liveEta(txt, lateMin);
+  if ((o.live || o.tra && /即時/.test(String(tag || ''))) && min != null && !o.tomorrow) return liveEta(txt, lateMin, k.trim());
   if (!o.live && !o.tomorrow && min != null && k !== 'hot') k += ' sch';   // 台鐵即將到站用亮綠底
   return `<span class="eta ${k.trim()}">${txt}</span>`;
 }
