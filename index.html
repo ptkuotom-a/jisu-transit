@@ -2254,7 +2254,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.39';   // 要跟 sw.js 的 VERSION（jisu-v2.60.39）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.40';   // 要跟 sw.js 的 VERSION（jisu-v2.60.40）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -2311,7 +2311,7 @@ const reg = o => { if (REG.size > 4000) REG.clear(); REG.set(++regN, o); return 
 const api = DEMO ? (a, p) => demo(a, p) : (a, p) => window.dataApi(a, p);
 
 /* ---------- formatting ---------- */
-const distTxt = m => m == null ? '—' : m < 1000 ? `${m}公尺` : `${(m/1000).toFixed(1)}公里`;
+const distTxt = m => (m == null || !Number.isFinite(+m)) ? '—' : m < 1000 ? `${Math.round(m)}公尺` : `${(m/1000).toFixed(1)}公里`;   // v2.60.40：距離算不出來（NaN）時顯示「—」，不顯示 NaN公里
 const hhmm = s => { const d = new Date(s); return isNaN(d) ? '' : String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0'); };
 function eta(r) {
   if (!r) return { t:'—', k:'off' };
@@ -3723,7 +3723,7 @@ function openQuickPlaceSheet(kind) {   // v2.50.1：拿掉「最近搜尋地點�
     <div class="sgh">收藏</div><div style="margin-top:10px">${vFavs()}</div>`);
 }
 function walkMinTxt(distM) {
-  if (distM == null) return '—';
+  if (distM == null || !Number.isFinite(+distM)) return '—';   // v2.60.40：NaN 不顯示「NaN 分鐘」
   const m = Math.max(1, Math.round(distM / 75));
   return `${m} 分鐘`;
 }

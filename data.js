@@ -2537,7 +2537,9 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
       }
       const cards = cardsOf[name] = [];
       for (const ms of byRoot.values()) {
-        const near = ms.filter(p => p.pos).sort((a, b) => a.pos.d - b.pos.d)[0] || null;
+        // v2.60.40：只取距離算得出來的站牌當代表；都算不出來時，用座標重算到目前位置的距離
+        const near = ms.filter(p => p.pos && Number.isFinite(p.pos.d)).sort((a, b) => a.pos.d - b.pos.d)[0] || ms.find(p => p.pos && Number.isFinite(+p.pos.lat) && Number.isFinite(+p.pos.lon)) || null;
+        if (near && !Number.isFinite(near.pos.d)) near.pos = { ...near.pos, d: haversine(loc.latitude, loc.longitude, +near.pos.lat, +near.pos.lon) };
         const bc = {};   // 卡片顯示的方向：卡上各路線站牌 Bearing 最多的那個（同票取字母序），不受資料順序影響
         for (const p of ms) for (const row of p.rows) if (row.pos && B8[row.pos.bear] != null) bc[row.pos.bear] = (bc[row.pos.bear] || 0) + 1;
         const bear = Object.keys(bc).sort((x, y) => bc[y] - bc[x] || (x < y ? -1 : 1))[0] || null;
