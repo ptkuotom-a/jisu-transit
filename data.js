@@ -3381,7 +3381,9 @@ async function tymcOfficial(st) {
     // lastId：最後停靠站（官網終點 A22 但只停到 A21 時有值），畫面對表定班次時用來判斷終點不同的是不是同一班
     // etaDep：發車倒數。時刻表記的是發車時間，普通車在長庚等站待避直達車會停 4 分多（17:04 到、17:08 開），對表定班次要用它
     trains.push({ line: "A", dest: s ? s.name : code, destId: s ? s.id : code, eta: Math.max(0, Math.floor(e)), etaDep: dp === null ? undefined : Math.max(0, Math.floor(dp)), label: null,
-      ex: x.type === "express" ? true : undefined, crowd: tymcCrowd(x.crowd), src: "tymetro", ...(lc ? { lastId: byCode[lc] ? byCode[lc].id : lc } : {}) });
+      ex: x.type === "express" ? true : undefined, crowd: tymcCrowd(x.crowd), src: "tymetro",
+      // v2.60.42：各節車廂擁擠度（官網 car01～car04_level），沿用北捷的車廂圖示；4 以上都當 4（高）
+      cars: Array.isArray(x.crowd) && x.crowd.some(n => +n >= 1) ? x.crowd.map(n => (+n >= 1 ? Math.min(4, Math.round(+n)) : null)) : null, ...(lc ? { lastId: byCode[lc] ? byCode[lc].id : lc } : {}) });
   }
   trains.sort((a, b) => a.eta - b.eta);
   return trains.length ? trains : null;

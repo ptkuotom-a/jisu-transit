@@ -567,7 +567,7 @@ html.locked,html.locked body{overflow:hidden}
 .tmain .td.thsr-td .tdn{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .num .fx-thead .thsr-cw,.num .thsr-cw{display:inline-flex;margin-top:0;width:auto}
 .tth .thsr-cw{margin-left:6px}
-.cars-lv{display:inline-flex;align-items:center;gap:2px;margin-left:6px;vertical-align:middle}.cars-lv i{display:inline-block;width:7px;height:12px;border-radius:2px}.cars-lv em{font-style:normal;font-size:10.5px;color:var(--muted);margin-right:2px}
+.cars-lv{display:inline-flex;align-items:center;gap:2px;margin-left:6px;vertical-align:middle}.cars-lv .car-ic{display:block;width:21px;height:13px}.num .cars-lv,.fx-tinfo .cars-lv{display:inline-flex!important;flex-direction:row;flex-wrap:nowrap;margin-left:0}.num .cars-lv .car-ic{display:block!important;width:20px;height:12.5px;flex:0 0 auto}.num .cars-lv em{display:inline!important}.cars-lv em{font-style:normal;font-size:10.5px;color:var(--muted);margin-right:3px}
 .thsr-crowd-note{margin:8px 2px 4px;font-size:12px;line-height:1.45;color:var(--muted)}
 /* v2.35.0 公車目的地篩選 */
 .bf{margin:2px 0 12px;display:flex;gap:10px;align-items:center}
@@ -2255,7 +2255,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.41';   // 要跟 sw.js 的 VERSION（jisu-v2.60.41）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.42';   // 要跟 sw.js 的 VERSION（jisu-v2.60.42）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -5464,11 +5464,28 @@ function delayPill(t) {
 const SEAT_TXT = { ok:'有位', few:'少量', full:'售完' };
 // v2.47.0 北捷官網路線擁擠度（列車所在路段）：小字「低／中／偏高／高」（北捷圖例四色），比照「直達」小字；沒有資料不標
 const CROWD_TAG = { low:['低', '#89B638'], mid:['中', '#F3D726'], busy:['偏高', '#F19818'], high:['高', '#D5131A'] };
-// v2.60.41：各節車廂擁擠度小格（OpenFun）：每節一格，1 低／2 中／3 偏高／4 高；文湖線是估計的下一班，前面標「約」
-const CAR_COL = { 1: '#89B638', 2: '#F3D726', 3: '#F19818', 4: '#D5131A' };
-const carsHtml = t => Array.isArray(t && t.cars) && t.cars.some(Boolean) ? `<span class="cars-lv" title="各節車廂擁擠度${t.carsApprox ? '（文湖線估計）' : ''}：${t.cars.map((v, i) => `${i + 1}節${v ? CROWD_TAG[({ 1: 'low', 2: 'mid', 3: 'busy', 4: 'high' })[v]]?.[0] || '' : '—'}`).join('、')}">${t.carsApprox ? '<em>約</em>' : ''}${t.cars.map(v => `<i style="background:${CAR_COL[v] || '#3A3D3B'}"></i>`).join('')}</span>` : '';
+// v2.60.42：各節車廂擁擠度圖示（比照北捷官方）：每節一個圓角方塊，裡面的人數＝擁擠等級（1 綠／2 黃／3 橘／4 紅），
+// 第一節（車廂編號 1）左邊斜切；文湖線是估計的下一班，前面標「約」。資料來源 OpenFun。
+const CAR_LV = { 1: ['#7CC45C', '#3E7A2A'], 2: ['#F7D664', '#9A8231'], 3: ['#F2B05C', '#9A5F22'], 4: ['#E5635F', '#8E2229'] };
+const CAR_TXT = { 1: '低', 2: '中', 3: '偏高', 4: '高' };
+const carPeople = (n, c) => {
+  const w = n >= 4 ? 5.4 : n === 3 ? 6.2 : 6.8, gap = 0.5, tot = n * w + (n - 1) * gap, x0 = (24 - tot) / 2, r = w * 0.33, hw = w * 0.46;
+  let g = '';
+  for (let i = 0; i < n; i++) { const cx = x0 + i * (w + gap) + w / 2; g += `<circle cx="${cx.toFixed(2)}" cy="6.1" r="${r.toFixed(2)}" fill="${c}"/><path d="M${(cx - hw).toFixed(2)} 14.6v-3.2a${hw.toFixed(2)} ${hw.toFixed(2)} 0 0 1 ${(2 * hw).toFixed(2)} 0v3.2z" fill="${c}"/>`; }
+  return g;
+};
+const carsHtml = t => {
+  if (!Array.isArray(t && t.cars) || !t.cars.some(Boolean)) return '';
+  const tip = t.cars.map((v, i) => `${i + 1}節${CAR_TXT[v] || '—'}`).join('、');
+  const cells = t.cars.map((v, i) => {
+    const [bg, fg] = CAR_LV[v] || ['#3A3D3B', '#3A3D3B'];
+    const shape = i === 0 ? '<path d="M5 0H24a2 2 0 0 1 2 2V14a2 2 0 0 1-2 2H2a2 2 0 0 1-1.9-2.5L3.1 1.5A2 2 0 0 1 5 0z"' : '<rect x="0" y="0" width="26" height="16" rx="2.4"';
+    return `<svg class="car-ic" viewBox="0 0 26 16" aria-hidden="true">${shape} fill="${bg}"/><g transform="translate(1 0)">${v ? carPeople(v, fg) : ''}</g></svg>`;
+  }).join('');
+  return `<span class="cars-lv" title="各節車廂擁擠度${t.carsApprox ? '（文湖線估計）' : ''}：${tip}" aria-label="各節車廂擁擠度：${tip}">${t.carsApprox ? '<em>約</em>' : ''}${cells}</span>`;
+};
 const crowdTag = c => { const x = CROWD_TAG[c]; return x ? ` <small title="擁擠度：${x[0]}" style="font-size:11px;font-weight:700;color:${x[1]}">${x[0]}</small>` : ''; };
-const crowdLeg = (ts, op) => ts.some(t => CROWD_TAG[t.crowd]) ? `<div class="ttleg">擁擠度（${op === 'TYMC' ? '桃捷官網・最擠車廂' : ts.some(t => t.src === 'openfun' || t.cars) ? '北捷・最擠車廂；色格依車廂編號 1～6（文湖線 1～4）' : '北捷官網'}）：${Object.values(CROWD_TAG).map(([s, c]) => `<b style="color:${c}">${s}</b>`).join('　')}</div>` : '';
+const crowdLeg = (ts, op) => ts.some(t => CROWD_TAG[t.crowd]) ? `<div class="ttleg">擁擠度（${op === 'TYMC' ? (ts.some(t => t.cars) ? '桃捷官網・最擠車廂；車廂圖示依車廂編號 1～4，人數越多越擠' : '桃捷官網・最擠車廂') : ts.some(t => t.src === 'openfun' || t.cars) ? '北捷・最擠車廂；車廂圖示依車廂編號 1～6（文湖線 1～4），人數越多越擠' : '北捷官網'}）：${Object.values(CROWD_TAG).map(([s, c]) => `<b style="color:${c}">${s}</b>`).join('　')}</div>` : '';
 function trainRow(kind, op, t, stObj, grp) {
   if (kind === 'tra') return `<div class="trow tra-row"><span class="ttime">${esc(t.time)}</span>
     <span class="tmain"><div class="td">往 ${esc(t.dest || '?')}</div><div class="tt">${esc(t.type || '')} ${esc(t.no)}次</div></span>${trainCd(t, true)}</div>`;
