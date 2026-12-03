@@ -3267,6 +3267,39 @@ async function trtcLive(st) {
   const trains = Object.values(best).sort((a, b) => (a.eta ?? 999) - (b.eta ?? 999));
   return trains.some(t => t.eta !== null) ? trains : null;
 }
+// v2.60.41：北捷即時到站＋各節車廂擁擠度，來源 OpenFun（經 Worker /trtc-of，整份全線資料 20 秒快取）。
+// cars：每節車廂 1～4 級（高運量 6 節、文湖 4 節；文湖是依方向和位置估的下一班，carsApprox）；環狀線、支線沒有 cars。
+// crowd：取最擠那節換成 low/mid/busy/high，沿用既有「擁擠度」小字。失敗或沒有任何到站時間回傳 null（改走北捷官網、Bus+）。
+const ofCrowd = cars => { const v = Array.isArray(cars) ? cars.map(Number).filter(Number.isFinite) : []; const n = v.length ? Math.max(...v) : NaN; return n >= 4 ? "high" : ({ 1: "low", 2: "mid", 3: "busy" })[n] || null; };
+async function trtcOpenfun(st) {
+  const proxy = getProxy(); if (!proxy) return null;
+  const ids = [...new Set(st.ids)].filter(i => /^[A-Z]{1,2}\d{2}A?$/.test(i) && !/^LB/.test(i)).slice(0, 6);
+  if (!ids.length) return null;
+  let j;
+  try {
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 7000);
+    j = await fetch(nt(`${proxy}/trtc-of?ids=${encodeURIComponent(ids.join(","))}`), { signal: ctl.signal }).then(r => r.ok ? r.json() : null);
+    clearTimeout(tm);
+  } catch (e) { return null; }
+  if (!j || !j.ok || !j.stations) return null;
+  let list = []; try { list = await loadRailStations(); } catch (e) {}
+  const byId = {};
+  for (const s of list) if (s.op === "TRTC" || s.op === "NTMC") for (const id of (s.ids || [s.id])) byId[id] = s;
+  const here = new Set(st.ids), best = new Map();
+  for (const [code, L] of Object.entries(j.stations)) for (const x of (L || [])) {
+    const destId = x.destCode || null;
+    if (destId && here.has(destId)) continue;                                // 終點就是本站的列車不顯示
+    if ((st.op === "NTMC") !== (x.line === "Y")) continue;                     // 環狀線歸新北捷運的車站卡
+    const dest = (destId && byId[destId] && byId[destId].name) || x.dest || "?";
+    const line = brLine("TRTC", x.line, code, destId, dest);
+    const eta = x.sec == null ? null : Math.floor(x.sec / 60);
+    const t = { line, dest, destId, eta, label: x.label || null, crowd: ofCrowd(x.cars), cars: Array.isArray(x.cars) ? x.cars : null, ...(x.carsApprox ? { carsApprox: true } : {}), src: "openfun" };
+    const k = line + "|" + dest, o = best.get(k);
+    if (!o || (t.eta !== null && (o.eta === null || t.eta < o.eta))) best.set(k, t);
+  }
+  const trains = [...best.values()].sort((a, b) => (a.eta ?? 999) - (b.eta ?? 999));
+  return trains.some(t => t.eta !== null) ? trains : null;
+}
 // v2.47.0 北捷官網即時到站（經 Worker /trtc，含路線擁擠度 low/mid/busy/high）；全部失敗或沒有任何到站時間回傳 null
 // 官網以「線＋站」查詢：轉乘站每條線各查一次（含環狀線轉乘站碼，最多 4 次）；支線站（R22A、G03A）官網不支援，跳過
 const TRTC_OFF_LINES = ["BR", "R", "G", "O", "BL", "Y"];
@@ -3538,8 +3571,8 @@ async function metroBoard0(get, st) {
   // v2.51.8：新北捷運沒有官網即時來源的線（三鶯線 LB 等，環狀線 Y 以外）：不走 TDX LiveBoard，直接用自有官方時刻表（metroBoard 會補 tt，標表定）
   if (st.op === "NTMC" && !busPlusOK(st)) return { kind: "metro", live: false, trains: [], groups: [], note: null, noLiveSrc: true };
   if (busPlusOK(st)) {
-    // v2.47.0：①北捷官網 → ②Bus+ → ③下面的 TDX 即時看板＋時刻表
-    const trains = await trtcOfficial(st) || await trtcLive(st);
+    // v2.60.41：①OpenFun（含各節車廂擁擠度）→ ②北捷官網 → ③Bus+ → ④下面的 TDX 即時看板＋時刻表
+    const trains = await trtcOpenfun(st) || await trtcOfficial(st) || await trtcLive(st);
     if (trains) return { kind: "metro", live: true, trains, groups: groupTrains("metro", st.ids, trains), note: null };   // 資料來源統一寫在設定頁
   }
   if (st.op === "TYMC") {

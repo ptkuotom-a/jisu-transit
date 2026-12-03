@@ -567,6 +567,7 @@ html.locked,html.locked body{overflow:hidden}
 .tmain .td.thsr-td .tdn{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .num .fx-thead .thsr-cw,.num .thsr-cw{display:inline-flex;margin-top:0;width:auto}
 .tth .thsr-cw{margin-left:6px}
+.cars-lv{display:inline-flex;align-items:center;gap:2px;margin-left:6px;vertical-align:middle}.cars-lv i{display:inline-block;width:7px;height:12px;border-radius:2px}.cars-lv em{font-style:normal;font-size:10.5px;color:var(--muted);margin-right:2px}
 .thsr-crowd-note{margin:8px 2px 4px;font-size:12px;line-height:1.45;color:var(--muted)}
 /* v2.35.0 公車目的地篩選 */
 .bf{margin:2px 0 12px;display:flex;gap:10px;align-items:center}
@@ -2254,7 +2255,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.40';   // 要跟 sw.js 的 VERSION（jisu-v2.60.40）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.41';   // 要跟 sw.js 的 VERSION（jisu-v2.60.41）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -5463,8 +5464,11 @@ function delayPill(t) {
 const SEAT_TXT = { ok:'有位', few:'少量', full:'售完' };
 // v2.47.0 北捷官網路線擁擠度（列車所在路段）：小字「低／中／偏高／高」（北捷圖例四色），比照「直達」小字；沒有資料不標
 const CROWD_TAG = { low:['低', '#89B638'], mid:['中', '#F3D726'], busy:['偏高', '#F19818'], high:['高', '#D5131A'] };
+// v2.60.41：各節車廂擁擠度小格（OpenFun）：每節一格，1 低／2 中／3 偏高／4 高；文湖線是估計的下一班，前面標「約」
+const CAR_COL = { 1: '#89B638', 2: '#F3D726', 3: '#F19818', 4: '#D5131A' };
+const carsHtml = t => Array.isArray(t && t.cars) && t.cars.some(Boolean) ? `<span class="cars-lv" title="各節車廂擁擠度${t.carsApprox ? '（文湖線估計）' : ''}：${t.cars.map((v, i) => `${i + 1}節${v ? CROWD_TAG[({ 1: 'low', 2: 'mid', 3: 'busy', 4: 'high' })[v]]?.[0] || '' : '—'}`).join('、')}">${t.carsApprox ? '<em>約</em>' : ''}${t.cars.map(v => `<i style="background:${CAR_COL[v] || '#3A3D3B'}"></i>`).join('')}</span>` : '';
 const crowdTag = c => { const x = CROWD_TAG[c]; return x ? ` <small title="擁擠度：${x[0]}" style="font-size:11px;font-weight:700;color:${x[1]}">${x[0]}</small>` : ''; };
-const crowdLeg = (ts, op) => ts.some(t => CROWD_TAG[t.crowd]) ? `<div class="ttleg">擁擠度（${op === 'TYMC' ? '桃捷官網・最擠車廂' : '北捷官網'}）：${Object.values(CROWD_TAG).map(([s, c]) => `<b style="color:${c}">${s}</b>`).join('　')}</div>` : '';
+const crowdLeg = (ts, op) => ts.some(t => CROWD_TAG[t.crowd]) ? `<div class="ttleg">擁擠度（${op === 'TYMC' ? '桃捷官網・最擠車廂' : ts.some(t => t.src === 'openfun' || t.cars) ? '北捷・最擠車廂；色格依車廂編號 1～6（文湖線 1～4）' : '北捷官網'}）：${Object.values(CROWD_TAG).map(([s, c]) => `<b style="color:${c}">${s}</b>`).join('　')}</div>` : '';
 function trainRow(kind, op, t, stObj, grp) {
   if (kind === 'tra') return `<div class="trow tra-row"><span class="ttime">${esc(t.time)}</span>
     <span class="tmain"><div class="td">往 ${esc(t.dest || '?')}</div><div class="tt">${esc(t.type || '')} ${esc(t.no)}次</div></span>${trainCd(t, true)}</div>`;
@@ -5475,7 +5479,7 @@ function trainRow(kind, op, t, stObj, grp) {
     <span class="tmain"><div class="td thsr-td"><span class="tdn">往 ${esc(t.dest || '?')}</span>${crowd ? thsrCrowdIconHtml(crowd) : ''}</div><div class="tt">${esc(t.no)}次${t.seats ? `・標準 <b class="seat ${t.seats.std}">${SEAT_TXT[t.seats.std] || '—'}</b>・商務 <b class="seat ${t.seats.biz}">${SEAT_TXT[t.seats.biz] || '—'}</b>` : ''}</div></span>${trainCd(t)}</div>`;
   }
   if (t.time) return `<div class="trow"><span class="tmain"><div class="td tdf"><span class="tdn">${lineBadge(op, t.line)}往 ${esc(t.dest)}</span></div></span>${cdPill(t.eta, t.est ? '估算' : '表定')}</div>`;
-  return `<div class="trow"><span class="tmain"><div class="td tdf"><span class="tdn">${lineBadge(op, t.line)}往 ${esc(t.dest)}</span>${t.ex ? ` <small style="font-size:11px;font-weight:700;color:${EX_COL}">直達</small>` : ''}${crowdTag(t.crowd)}</div></span>${cdPill(t.eta, '即時', { live: true, label: t.label })}</div>`;
+  return `<div class="trow"><span class="tmain"><div class="td tdf"><span class="tdn">${lineBadge(op, t.line)}往 ${esc(t.dest)}</span>${t.ex ? ` <small style="font-size:11px;font-weight:700;color:${EX_COL}">直達</small>` : ''}${crowdTag(t.crowd)}${carsHtml(t)}</div></span>${cdPill(t.eta, '即時', { live: true, label: t.label })}</div>`;
 }
 const LINE_NAME = {
   TRTC:{BL:'板南線',R:'淡水信義線',G:'松山新店線',O:'中和新蘆線',BR:'文湖線',Y:'環狀線',RA:'新北投支線',GA:'小碧潭支線'},
@@ -5547,7 +5551,7 @@ function railTabsMetro(R, D, G) {
       const le = lv.etaDep ?? lv.eta;
       // 新北捷官網對過班的車（ttEta：該班表定在本站的時間）用它配列，誤點較多也配到同一班，不會多出一列
       const lm = lv.ttEta ?? le;
-      if (lest) { rows.push({ dest: lv.dest, destId: lv.destId, line: lv.line, via: lv.via, eta: lv.eta, live: lv.eta, liveDep: le, crowd: lv.crowd || null, ex: lv.ex, t: null, time: null, liveOnly: true }); continue; }
+      if (lest) { rows.push({ dest: lv.dest, destId: lv.destId, line: lv.line, via: lv.via, eta: lv.eta, live: lv.eta, liveDep: le, crowd: lv.crowd || null, cars: lv.cars || null, carsApprox: !!lv.carsApprox, ex: lv.ex, t: null, time: null, liveOnly: true }); continue; }
       let bi = -1;
       const same = [], typed = lv.src === 'tymetro';   // 桃捷官網有車種
       const klrtGeneric = R.op === 'KLRT' && (lv.dest === '環狀輕軌' || (lv.src === 'krtc' && lv.line === 'C'));
@@ -5572,10 +5576,10 @@ function railTabsMetro(R, D, G) {
         if (bi < 0 || rows[i].eta > rows[bi].eta) bi = i;
       });
       // 配上表定班次後，車種以官網為準（原本沿用時刻表的 ex，時刻表沒標直達時「直達」就不見了）
-      if (bi >= 0) { used.add(bi); rows[bi].live = lv.eta; rows[bi].liveDep = le; rows[bi].crowd = lv.crowd || null; if (typed) rows[bi].ex = lv.ex; }
+      if (bi >= 0) { used.add(bi); rows[bi].live = lv.eta; rows[bi].liveDep = le; rows[bi].crowd = lv.crowd || null; rows[bi].cars = lv.cars || null; rows[bi].carsApprox = !!lv.carsApprox; if (typed) rows[bi].ex = lv.ex; }
       else {
         const nearest = klrtGeneric ? T.tt.filter(r => (r.via || null) === (lv.via || null) && r.eta != null).reduce((best, r) => !best || Math.abs(r.eta - lm) < Math.abs(best.eta - lm) ? r : best, null) : null;
-        rows.push({ dest: nearest?.dest || lv.dest, destId: nearest?.destId || lv.destId, line: lv.line, via: lv.via, eta: lv.eta, live: lv.eta, liveDep: le, crowd: lv.crowd || null, ex: lv.ex, t: null, time: null, liveOnly: true });
+        rows.push({ dest: nearest?.dest || lv.dest, destId: nearest?.destId || lv.destId, line: lv.line, via: lv.via, eta: lv.eta, live: lv.eta, liveDep: le, crowd: lv.crowd || null, cars: lv.cars || null, carsApprox: !!lv.carsApprox, ex: lv.ex, t: null, time: null, liveOnly: true });
       }
     }
     // 桃捷依開車時間排（官網發車倒數、表定用時刻表時間），右側仍顯示到站倒數；其他系統照到站時間
@@ -5598,7 +5602,7 @@ function railTabsMetro(R, D, G) {
           const right = t.live != null ? cdPill(t.live, late >= 2 ? `即時・晚${late}` : '即時', { live: true, late: late >= 2 }) : cdPill(t.eta, lest && t.est ? '估算' : '表定', { tomorrow: tmr });
           const tt0 = t.t ?? (nowM + (t.live || 0));
           const ri = reg({ op: l === 'Y' ? 'NTMC' : R.op, line:l, destId:t.destId || null, dest:t.dest, via:t.via || null, t: (t.live != null && t.t == null) ? nowM + t.live : tt0, delay: (t.live != null && t.eta != null && t.t != null) ? Math.max(0, (t.liveDep ?? t.live) - t.eta) : 0, time: tm, est: lest && (t.est || t.liveOnly || est), live: t.live != null, ex: !!t.ex });
-          return `<button class="lnk trlnk" data-act="tripOpen" data-i="${ri}"><div class="trow"><span class="ttime">${tm}</span><span class="tmain"><div class="td tdf"><span class="tdn">往 ${esc(t.dest)}${t.via ? `（${esc(t.via)}）` : ''}</span>${t.ex ? ` <small style="font-size:11px;font-weight:700;color:${EX_COL}">直達</small>` : ''}${t.lastTrain ? ' <small class="lastt">末班</small>' : ''}${crowdTag(t.crowd)}</div></span>${right}</div></button>`;
+          return `<button class="lnk trlnk" data-act="tripOpen" data-i="${ri}"><div class="trow"><span class="ttime">${tm}</span><span class="tmain"><div class="td tdf"><span class="tdn">往 ${esc(t.dest)}${t.via ? `（${esc(t.via)}）` : ''}</span>${t.ex ? ` <small style="font-size:11px;font-weight:700;color:${EX_COL}">直達</small>` : ''}${t.lastTrain ? ' <small class="lastt">末班</small>' : ''}${crowdTag(t.crowd)}${carsHtml(t)}</div></span>${right}</div></button>`;
         }).join('') + `</div>` + moreBtn(id, n, show) + crowdLeg(vis.slice(0, show), R.op);
     } else h += `<div class="note">這個方向目前沒有班次資料。</div>`;
     return `<div class="lblk">${h}</div>`;
@@ -10365,7 +10369,7 @@ async function demo(action, p) {
       const t = g.trains[0];
       // 2026-11-29：台鐵大字也標準點／誤點（以前只印時刻表時間；誤點車還沒到時看起來像過時的時間）
       const traLate = tra && t.delay > 0 && t.t != null ? ` 預計 ${tClk((t.t + t.delay) % 1440)}` : '';
-      const sub = tra ? `<span class="fx-tinfo">${esc(trInfo(t))}</span><span class="fx-tinfo fx-tdelay">${delayPill(t)}${esc(traLate)}</span>` : (g.src === 'tt' ? '<span class="fx-tinfo">表定</span>' : '');
+      const sub = tra ? `<span class="fx-tinfo">${esc(trInfo(t))}</span><span class="fx-tinfo fx-tdelay">${delayPill(t)}${esc(traLate)}</span>` : (g.src === 'tt' ? '<span class="fx-tinfo">表定</span>' : (carsHtml(t) ? `<span class="fx-tinfo">${carsHtml(t)}</span>` : ''));
       const crowd = thsrSt ? thsrCrowdLookup(S.railCrowd, thsrSt, thsrTrainRunDirect(thsrSt, t, g), thsrTrainHour(t)) : null;
       if (crowd) thsrShown = true;
       const inner = `<b class="c-ok">${val(t)}</b><span>${head(g, crowd ? thsrCrowdIconHtml(crowd) : '')}</span>${sub}`;
