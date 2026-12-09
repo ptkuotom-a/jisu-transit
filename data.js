@@ -85,7 +85,7 @@ function fetchT(u, ms, opt) {
   const ac = new AbortController(), tm = setTimeout(() => ac.abort(), ms);
   const bp = typeof window !== "undefined" && window.BOOT_PERF && window.BOOT_PERF.realData == null ? window.BOOT_PERF : null;   // v2.49.24 開機計時：只記路徑（不記查詢字串）
   const t0 = bp ? performance.now() : 0;
-  const rec = ok => { if (bp && bp.requests.length < 40) { let path = ""; try { path = new URL(String(u), location.href).pathname; } catch (e) {} bp.requests.push({ url: path, dur: Math.round(performance.now() - t0), ok }); } };
+  const rec = ok => { if (bp && bp.requests.length < 60) { let path = ""; try { path = new URL(String(u), location.href).pathname; } catch (e) {} bp.requests.push({ url: path, st: Math.round(t0 - (window.__bootT0 || 0)), dur: Math.round(performance.now() - t0), ok }); } };   // v2.60.45：加開始時間（開機後幾毫秒送出）
   return fetch(u, { ...(opt || {}), signal: ac.signal }).then(r => { rec(r.ok); return r; }, e => { clearTimeout(tm); rec(false); throw e; });
 }
 // v2.49.0 JT-20261030-02：每 10 秒定時更新（auto）期間 AUTO>0（新站補抓 railHeal/exitHeal/busHeal/placeHeal 也略過）：
@@ -316,21 +316,8 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
 
   // v2.60.30：先問自建（最近的 120 站）；不再呼叫舊開放資料或官網站牌即時
   const nearIds = nearSt.map(s => s.StopUID).filter(Boolean).sort((a, b) => (stopDistMap.get(a) ?? 1e9) - (stopDistMap.get(b) ?? 1e9)).slice(0, 120);
-  const jl = nearIds.length ? await jisuStopsEta(nearIds, fresh ? 0 : 15000) : null;
-  const jlList = (jl && jl.list) || [];
-  const jisuHasDir2ByRoute = new Set();
-  for (const e of jlList) if (e && e.RouteUID && e.Direction === 2) jisuHasDir2ByRoute.add(e.RouteUID);
-  const jisuByDir = new Map(), jisuByStop = new Map(), jisuStops = new Set();
-  for (const e of jlList) {
-    if (!e || !e.RouteUID || !e.StopUID) continue;
-    const nd = normBusDir(e.Direction, e.RouteUID, jisuHasDir2ByRoute.has(e.RouteUID));
-    const item = nd === e.Direction ? e : { ...e, Direction: nd };
-    jisuByDir.set(item.RouteUID + "|" + item.StopUID + "|" + nd, item);
-    if (!jisuByStop.has(item.RouteUID + "|" + item.StopUID)) jisuByStop.set(item.RouteUID + "|" + item.StopUID, []);
-    jisuByStop.get(item.RouteUID + "|" + item.StopUID).push(item);
-    jisuStops.add(item.StopUID);
-  }
-  const liveOk = jisuStops.size > 0;
+  // v2.60.45：/live/stops 先發出、不等它回來就同時讀雲端時刻表（兩者互不相依；以前排隊多等約 1～2 秒）
+  const jlP = nearIds.length ? jisuStopsEta(nearIds, fresh ? 0 : 15000).catch(() => null) : Promise.resolve(null);
   const uncoveredStops = nearSt;
 
   const noLiveRows = [];
@@ -456,6 +443,22 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
     }
   }
 
+  const jl = await jlP;
+  const jlList = (jl && jl.list) || [];
+  const jisuHasDir2ByRoute = new Set();
+  for (const e of jlList) if (e && e.RouteUID && e.Direction === 2) jisuHasDir2ByRoute.add(e.RouteUID);
+  const jisuByDir = new Map(), jisuByStop = new Map(), jisuStops = new Set();
+  for (const e of jlList) {
+    if (!e || !e.RouteUID || !e.StopUID) continue;
+    const nd = normBusDir(e.Direction, e.RouteUID, jisuHasDir2ByRoute.has(e.RouteUID));
+    const item = nd === e.Direction ? e : { ...e, Direction: nd };
+    jisuByDir.set(item.RouteUID + "|" + item.StopUID + "|" + nd, item);
+    if (!jisuByStop.has(item.RouteUID + "|" + item.StopUID)) jisuByStop.set(item.RouteUID + "|" + item.StopUID, []);
+    jisuByStop.get(item.RouteUID + "|" + item.StopUID).push(item);
+    jisuStops.add(item.StopUID);
+  }
+  const liveOk = jisuStops.size > 0;
+
   if (!idxMem && (noLiveRows.some(r => r.RouteUID && (!r.RouteName || !r.RouteName.Zh_tw || r.RouteName.Zh_tw === "?")) || jlList.some(e => !e.RouteName || !e.RouteName.Zh_tw))) {
     try { idxMem = await IDB.get("busidx"); } catch (e) {}
   }
@@ -514,7 +517,17 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
     const ttlJR = fresh ? 0 : 15000;
     const jrMap = new Map();
     const jrList = needJisuRoute.slice(0, 40);
-    for (let i = 0; i < jrList.length; i += 6) {
+    // v2.60.45：一次問完（Worker /live/routes，一個請求含子路線備選）；Worker 還沒有這個端點才退回以前每 6 條一批的查法
+    const subsOf = uid => [...new Set(noLiveRows.filter(r => r.RouteUID === uid && r.SubRouteUID && r.SubRouteUID !== uid).map(r => r.SubRouteUID))].slice(0, 2);
+    const got = await jisuRoutesEta([...new Set(jrList.flatMap(u => [u, ...subsOf(u)]))].slice(0, 60), ttlJR);
+    if (got) {
+      for (const uid of jrList) {
+        let l = got.get(uid);
+        if (!l) for (const su of subsOf(uid)) { l = got.get(su); if (l) break; }
+        if (l) jrMap.set(uid, l);
+      }
+    }
+    for (let i = 0; !got && i < jrList.length; i += 6) {
       await Promise.all(jrList.slice(i, i + 6).map(async uid => {
         let j = await jisuRouteEta(uid, ttlJR).catch(() => null);
         if ((!j || !Array.isArray(j.list) || !j.list.length)) {
@@ -655,6 +668,20 @@ async function loadPdaThbMap() {
   return pdaThbMapPromise;
 }
 
+// v2.60.45：一次查多條路線的自建即時（Worker /live/routes）。回 Map（路線 → list，只含有資料的路線）；Worker 沒有這個端點或失敗 → null（呼叫端退回逐條查）
+async function jisuRoutesEta(uids, ttl = 15000) {
+  const ids = uids.filter(u => /^[A-Z]{3}[0-9A-Za-z-]{1,20}$/.test(u || ""));
+  if (!ids.length) return new Map();
+  try {
+    const j = await odMemoGet(`/live/routes?routes=${enc(ids.join(","))}`, ttl, 8000);
+    if (!j || !j.routes || typeof j.routes !== "object") return null;
+    const m = new Map();
+    for (const [u, v] of Object.entries(j.routes)) if (v && Array.isArray(v.list) && v.list.length) m.set(u, v.list);
+    return m;
+  } catch (e) {
+    return null;
+  }
+}
 // v2.60.24：自建即時（micro-1 jisu-live，經 Worker /live/route，TDX 格式）。有資料就用；沒有（沒對照、資料太舊、整線未發車）回 null，呼叫端照原本各城市的查法
 async function jisuRouteEta(routeUID, ttl = 15000) {
   if (!/^[A-Z]{3}[0-9A-Za-z-]{1,20}$/.test(routeUID || "")) return null;

@@ -2264,7 +2264,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.44';   // 要跟 sw.js 的 VERSION（jisu-v2.60.44）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.45';   // 要跟 sw.js 的 VERSION（jisu-v2.60.45）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -4353,10 +4353,12 @@ function vSettings() {
     <div class="row"><span class="t">定位（低精度）</span><span class="v">${bp?.locLow != null ? bp.locLow + ' ms' : '—'}</span></div>
     <div class="row"><span class="t">定位（高精度）</span><span class="v">${bp?.locHigh != null ? bp.locHigh + ' ms' : '—'}</span></div>
     <div class="row"><span class="t">首次出現畫面</span><span class="v">${bp?.firstRender ? ((bp.firstRender.type === 'snapshot' ? '快照 ' : '真資料 ') + bp.firstRender.dur + ' ms') : '—'}</span></div>
-    <div class="row"><span class="t">真資料出現</span><span class="v">${bp?.realData != null ? bp.realData + ' ms' : '—'}</span></div>
+    <div class="row"><span class="t">公車到站出現</span><span class="v">${bp?.busEta != null ? bp.busEta + ' ms' : '—'}</span></div>
+    <div class="row"><span class="t">真資料出現<small>公車、YouBike、軌道全部載完</small></span><span class="v">${bp?.realData != null ? bp.realData + ' ms' : '—'}</span></div>
     <details class="sgd"><summary class="row"><span class="t">請求耗時清單</span><span class="chev">${I.chev}</span></summary>
       <div class="set" style="padding: 8px 12px; font-size: 13px;">
-        ${(bp?.requests || []).map(r => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span style="color:#888;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:8px;">${esc(r.url)}</span><span style="font-weight:600;">${r.dur} ms</span></div>`).join('') || '<div style="color:#888;">無請求記錄</div>'}
+        ${(bp?.requests || []).length ? '<div style="display:flex;justify-content:space-between;padding:0 0 4px;color:#888;font-size:12px;"><span>請求（依送出順序）</span><span>送出時間 → 耗時</span></div>' : ''}
+        ${(bp?.requests || []).slice().sort((a, b) => (a.st ?? 0) - (b.st ?? 0)).map(r => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span style="color:#888;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:8px;">${esc(r.url)}</span><span style="font-weight:600;white-space:nowrap;">${r.st != null ? `<span style="color:#888;font-weight:400;">${(r.st / 1000).toFixed(1)}s →</span> ` : ''}${r.dur} ms</span></div>`).join('') || '<div style="color:#888;">無請求記錄</div>'}
       </div>
     </details>
   </div>`;
@@ -4369,7 +4371,7 @@ function vSettings() {
     <dt>YouBike 站點</dt><dd>YouBike 官方統一 feed 的站名與座標。手機比對站號和站名，有變才寫回雲端，一天最多一次；沒變不更新。車位不寫進雲端</dd>
     <dt>YouBike 車位</dt><dd>由這支手機直接讀 YouBike 官方統一 feed，不經雲端轉發。讀不到時，台北與新北改用市府開放資料，其餘縣市改用 TDX</dd>
     <dt>公車與軌道車站、時刻表</dt><dd>交通部 TDX 運輸資料流通服務（官方）</dd>
-    <dt>公車即時到站與時刻表</dt><dd>優先使用自建即時資料（/live/stops、/live/route），無即時資料時以雲端時刻表顯示下一班發車時刻</dd>
+    <dt>公車即時到站與時刻表</dt><dd>優先使用自建即時資料（/live/stops、/live/routes、/live/route），無即時資料時以雲端時刻表顯示下一班發車時刻</dd>
     <dt>公車站牌清單</dt><dd>統一透過 OpenTripPlanner（OTP）取得附近與地圖站牌清單（含市區公車與公路客運）；暫時讀不到時顯示空狀態，下次重新整理再試</dd>
     <dt>公車站序（目的地篩選）</dt><dd>台北：臺北市政府交通局開放資料（站牌、路線、附屬路線站序）；新北：新北市政府交通局「公車站位資訊」；其他縣市與公路客運：TDX</dd>
     <dt>北捷、環狀線即時到站</dt><dd>北捷即時：北捷官網（擁擠度）→ Bus+ → TDX。先讀北捷官網「列車到站資訊」（含列車所在路段的擁擠度，經自己的伺服器整理）；讀不到時改用 Bus+ 公開資料（非官方），再不行改用 TDX 即時看板（只有進站中列車）＋時刻表。新北投、小碧潭支線官網未支援，照舊用 Bus+</dd>
@@ -8282,6 +8284,10 @@ async function refresh(part, manual, auto) {   // part＝'bus'／'bike'／'rail'
       }
       if (S.tab !== 'settings' && (!document.activeElement || document.activeElement.id !== 'q')) render();
       else renderStatus();
+      if (e.stage === 'eta' && window.BOOT_PERF && window.BOOT_PERF.busEta == null && window.BOOT_PERF.realData == null) {   // v2.60.45：公車到站（含即時／表定）第一次畫上的時間
+        window.BOOT_PERF.busEta = Math.round(performance.now() - (window.__bootT0 || 0));
+        try { localStorage.setItem('jisu_boot_perf', JSON.stringify(window.BOOT_PERF)); } catch (err) {}
+      }
     };
     const d = await api('nearby', { settings:S.settings, favs:S.favs, only:part || null, fresh:!!manual, auto:!!auto, onEarly, onBusEarly });
     if (tok !== S.refTok) return;   // 被手動更新取代
@@ -8300,6 +8306,7 @@ async function refresh(part, manual, auto) {   // part＝'bus'／'bike'／'rail'
           window.BOOT_PERF.firstRender = { type: 'real', dur: Math.round(performance.now() - (window.__bootT0 || 0)) };
         }
         window.BOOT_PERF.realData = Math.round(performance.now() - (window.__bootT0 || 0));
+        if (window.BOOT_PERF.busEta == null) window.BOOT_PERF.busEta = window.BOOT_PERF.realData;   // v2.60.45：沒有提早階段時，公車和全部同時出現
         try { localStorage.setItem('jisu_boot_perf', JSON.stringify(window.BOOT_PERF)); } catch (e) {}
       }
     }
@@ -9360,7 +9367,7 @@ async function stationLink(ref) {
 async function boot() {
   window.__bootT0 = performance.now();
   window.__bootWallT0 = Date.now();
-  window.BOOT_PERF = { locLow: null, locHigh: null, locType: null, requests: [], firstRender: null, realData: null };
+  window.BOOT_PERF = { locLow: null, locHigh: null, locType: null, requests: [], firstRender: null, busEta: null, realData: null };
   localStorage.removeItem('jisu_tt_admin');   // 舊的管理密碼（v2.12.1起改用管理者帳號）
 
   // v2.49.27: 開啟時先嘗試讀取首頁快照 (IndexedDB home|last，放寬30分鐘上限)
