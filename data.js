@@ -7242,7 +7242,7 @@ function planClean(routes, yb) {
       const longNm = mode === "bus" && t.longName && sbn(t.longName).name === nm ? "" : (t.longName || "");
       legs.push({ kind, mode, name: nm, ...(routeNote ? { routeNote } : {}), longName: longNm, headsign: r.source !== "google" && /環狀輕軌/.test((t.shortName || t.name || "") + (t.longName || "")) ? "" : planHead(t.headsign), color: /^[0-9a-f]{6}$/i.test(t.route_color || "") ? "#" + t.route_color.toUpperCase() : null,
         number: t.number || "", agency: agId, agencyName: (s.agency && s.agency.name) || "", from, to, dur,
-        stops: (s.intermediateStops || []).map(x => pPlace(x.departure || x.arrival)), ...(uid ? { routeUID: uid } : {}), ...(city ? { city } : {}), ...(t.dir != null ? { dir: t.dir === 1 ? 1 : 0 } : {}), ...(stopUID ? { stopUID } : {}), ...(toStopUID ? { toStopUID } : {}), ...(s.stopCount ? { stopCount: s.stopCount } : {}), ...(t.trainType ? { trainType: t.trainType } : {}), ...(t.est ? { est: true } : {}), ...(t.liveDep ? { liveDep: true } : {}), ...(s.timeSrc ? { timeSrc: s.timeSrc } : {}), ...(lineOp ? { lineOp } : {}), ...(lineCode ? { lineCode } : {}), ...(pts && pts.length >= 2 ? { shape: { coords: pts } } : {}) });
+        stops: (s.intermediateStops || []).map(x => pPlace(x.departure || x.arrival)), ...(uid ? { routeUID: uid } : {}), ...(city ? { city } : {}), ...(t.dir != null ? { dir: t.dir === 1 ? 1 : 0 } : {}), ...(stopUID ? { stopUID } : {}), ...(toStopUID ? { toStopUID } : {}), ...(s.stopCount ? { stopCount: s.stopCount } : {}), ...(t.trainTypeRaw ? { trainType: TRA_TYPE(t.trainTypeRaw), trainTypeFull: t.trainTypeRaw } : t.trainType ? { trainType: t.trainType } : {}), ...(t.ttOtp ? { otpTt: true } : {}), ...(t.est ? { est: true } : {}), ...(t.liveDep ? { liveDep: true } : {}), ...(s.timeSrc ? { timeSrc: s.timeSrc } : {}), ...(lineOp ? { lineOp } : {}), ...(lineCode ? { lineCode } : {}), ...(pts && pts.length >= 2 ? { shape: { coords: pts } } : {}) });
     }
     // 換成步行的頭尾段：依公共運輸的時刻往前／往後推，算出新的出發／抵達時間
     const tr = legs.filter(l => l.kind === "transit");
@@ -8439,6 +8439,8 @@ async function otpEnrichRail(routes) {
         if (!p0 || !a0) continue;
         const op = l.mode === "tra" ? "TRA" : l.mode === "thsr" ? "THSR" : null;
         if (!op) continue;
+        // v2.60.46：Worker 已從 OTP 帶回車次、車種、各站時間（同一班車），不用再下載時刻表比對
+        if (l.otpTt && l.number && (op === "THSR" || l.trainType)) { l.tt = true; continue; }
         const A = await planRailStation(l, "from").catch(() => null);
         const B = await planRailStation(l, "to").catch(() => null);
         if (!A || !B || !A.ids || !B.ids) continue;
@@ -8483,7 +8485,9 @@ async function otpEnrichRail(routes) {
   }));
 }
 
-async function otpCalibrateBus(routes) {
+// v2.60.46：retime:false＝只對路線／站牌（即時、同向路線要用），不改時間：OTP 的公車時刻每晚已用站間時間統計重排過（s2s_timing），
+// 手機再改一次會和 OTP 排好的轉乘對不上
+async function otpCalibrateBus(routes, { retime = true } = {}) {
   const sbn = typeof splitBusRouteName === "function" ? splitBusRouteName : v => ({ name: String(v || "").trim(), note: "" });
   await Promise.all((routes || []).map(async r => {   // v2.60.39：各方案平行查（同一方案內仍依序，後段要接前段時間）
     for (let idx = 0; idx < (r.legs || []).length; idx++) {
@@ -8510,6 +8514,7 @@ async function otpCalibrateBus(routes) {
         const gc = busGeoCities(l.from.lat, l.from.lon);
         if (gc.length) city = gc[0];
       }
+      if (!retime) continue;
       let newDur = null;
       // 優先查雲端 s2s 站間歷史時間
       if (city && l.name && l.stopUID && l.toStopUID && typeof S2STIME !== "undefined") {
@@ -9089,7 +9094,7 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
 // v2.60.7：OpenTripPlanner（經 Worker POST /otp/plan，要登入）：全國時刻表＋YouBike 即時車位。
 // 有路線就直接用，不再問 Google／TDX；沒登入、OTP 沒設定（503）、找不到（404）、逾時（15 秒）或任何錯誤都回 null，照原本流程規劃
 const OTP_MS = 15000;
-async function otpPlanTry({ o, d, modes, yb, when, time }) {
+async function otpPlanTry({ o, d, modes, yb, when, time, onUpd }) {
   if (!getSession() || !o || !d || o.lat == null || d.lat == null) return null;
   const isArr = when === "arr";
   const t = (when === "dep" || when === "arr") && time ? String(time).slice(0, 16) : isoTpe(Date.now()).slice(0, 16);
@@ -9113,21 +9118,34 @@ async function otpPlanTry({ o, d, modes, yb, when, time }) {
   };
   const out0 = out00.filter(r => !backtrack(r));
   if (!out0.length) out0.push(...out00);   // 2026-11-29：OTP 正常回應但 0 條（多半是深夜已無接駁）——和錯誤分開，planRoutes 改查明早
+  // v2.60.46：台鐵／高鐵的車次與各站時間 Worker 已從 OTP 帶回，這一步通常不必連網（只有查不到車種的車次才照舊對時刻表）
   if (typeof otpEnrichRail === "function") await otpEnrichRail(out0).catch(e => console.warn("otpEnrichRail", e));
-  if (typeof otpCalibrateBus === "function") await otpCalibrateBus(out0).catch(e => console.warn("otpCalibrateBus", e));
   const out = (typeof BusDirect !== "undefined" && typeof BusDirect.mergeBusAlts === "function")
     ? BusDirect.mergeBusAlts(out0)
     : out0;
-  if (typeof otpEnrichBusAlts === "function") await otpEnrichBusAlts(out, { when, time }).catch(e => console.warn("otpEnrichBusAlts", e));
   const walkOf = r => r.legs.reduce((a, l) => a + (l.kind === "walk" ? l.dur : 0), 0);
-  out.sort((a, b) => (a.end - b.end) || a.dur - b.dur || a.transfers - b.transfers || walkOf(a) - walkOf(b));
   const wantMrt = Array.isArray(modes) && modes.map(String).includes("6");
   const hasMrt = r => (r.legs || []).some(l => l.kind === "transit" && l.mode === "mrt");
-  if (wantMrt && out.length > 1 && !hasMrt(out[0])) {
-    const mrtIdx = out.findIndex(r => hasMrt(r) && (r.end - out[0].end) <= 300000);
-    if (mrtIdx > 0) out.unshift(out.splice(mrtIdx, 1)[0]);
+  const order = list => {
+    const a = list.slice().sort((x, y) => (x.end - y.end) || x.dur - y.dur || x.transfers - y.transfers || walkOf(x) - walkOf(y));
+    if (wantMrt && a.length > 1 && !hasMrt(a[0])) {
+      const mrtIdx = a.findIndex(r => hasMrt(r) && (r.end - a[0].end) <= 300000);
+      if (mrtIdx > 0) a.unshift(a.splice(mrtIdx, 1)[0]);
+    }
+    return a;
+  };
+  const first = order(out);
+  // v2.60.46：先把 OTP 的路線交給畫面；公車段對站牌（即時要用）與「同向其他路線」改在背景做，做完用 onUpd 換上新的一份（新陣列，不動畫面正在用的順序）。
+  // 公車時間不再於手機上重算（OTP 的公車時刻每晚已用站間時間統計重排）
+  const hasBus = out.some(r => (r.legs || []).some(l => l.kind === "transit" && l.mode === "bus"));
+  if (hasBus) {
+    (async () => {
+      if (typeof otpCalibrateBus === "function") await otpCalibrateBus(out, { retime: false }).catch(e => console.warn("otpCalibrateBus", e));
+      if (typeof otpEnrichBusAlts === "function") await otpEnrichBusAlts(out, { when, time }).catch(e => console.warn("otpEnrichBusAlts", e));
+      if (typeof onUpd === "function") setTimeout(() => { try { onUpd(order(out)); } catch (e) { console.warn("otp onUpd", e); } }, 0);
+    })();
   }
-  return out;
+  return first;
 }
 async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
   // v2.33.0：「目前位置」座標取到小數第4位（約10公尺）再送 /plan：Worker 快取鍵用收到的座標，站著不動重查、換交通工具再換回來都能共用快取
@@ -9135,7 +9153,7 @@ async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
   o = r4(o); d = r4(d);
   if (walk && !(modes || []).length && !yb) return await ownPlan({ o, d, modes: [], yb: false, walk: true, when, time });   // 只步行：不往 Google／TDX
   if (!more) {
-    const otp = await otpPlanTry({ o, d, modes, yb, when, time });
+    const otp = await otpPlanTry({ o, d, modes, yb, when, time, onUpd: onLive });
     if (otp && otp.length) {
       return otp;   // v2.60.11（第 4 條）：OTP 有路線時優先全部只顯示 OTP 路線，不回填自有規劃單一路段；v2.60.12：拿掉三鶯 mergeLbAndOtp 特例
     }
@@ -9144,9 +9162,9 @@ async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
       const baseMs = when === "dep" && time ? Date.parse(String(time).slice(0, 16) + ":00+08:00") || Date.now() : Date.now();
       const tpe = new Date(baseMs + 8 * 3600000), dayMs = tpe.getUTCHours() >= 5 ? 86400000 : 0;
       const next = isoTpe(Date.UTC(tpe.getUTCFullYear(), tpe.getUTCMonth(), tpe.getUTCDate()) - 8 * 3600000 + dayMs + 5 * 3600000).slice(0, 16);
-      const tmr = await otpPlanTry({ o, d, modes, yb, when: "dep", time: next });
+      const note = dayMs ? "今晚已沒有能到達的班次，以下是明天最早出發的路線" : "現在已沒有能到達的班次，以下是今天清晨最早出發的路線";
+      const tmr = await otpPlanTry({ o, d, modes, yb, when: "dep", time: next, onUpd: typeof onLive === "function" ? L => onLive(L.map(r => ({ ...r, nightNote: note }))) : null });
       if (tmr && tmr.length) {
-        const note = dayMs ? "今晚已沒有能到達的班次，以下是明天最早出發的路線" : "現在已沒有能到達的班次，以下是今天清晨最早出發的路線";
         return tmr.map(r => ({ ...r, nightNote: note }));
       }
     }
