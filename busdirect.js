@@ -809,9 +809,9 @@
     if (st.freqOnly && freqPolicy === "exclude") notes.push(st.freqOnly + " 條只有班距的路線未列（列法尚未定案）");
     if (st.freqNoHeadway) notes.push(st.freqNoHeadway + " 筆班距缺少班距數值，未列");
     if (st.special) notes.push(st.special + " 班有特殊日規則的班次未列（規則尚未支援）");
-    if (st.missingTime) notes.push("有 " + st.missingTime + " 個上下車站組合缺表定時刻，未列");
+    if (st.missingTime) notes.push("有 " + st.missingTime + " 個上下車站組合缺時刻表時間，未列");
     if (st.noS2s) notes.push("有 " + st.noS2s + " 次估算缺少站間資料，改用班表或直線距離推估");
-    if (st.liveMissed) notes.push(st.liveMissed + " 筆即時到站的公車在步行到站前就會到，改列下一班的表定或推估");   // Opus
+    if (st.liveMissed) notes.push(st.liveMissed + " 筆即時到站的公車在步行到站前就會到，改列下一班的時刻表或推估");   // Opus
     if (st.noStops) notes.push(st.noStops + " 條無站序（查無站序資訊，未列）");
 
     return { status: routes.length ? "ok" : "no-route", reason: routes.length ? null : "已收錄的時刻表內沒有符合條件的直達班次", routes, stats: st, notes };
@@ -1268,7 +1268,7 @@
             }
             l.alts.sort((x, y) => (x.next ? parseTpe(x.next.time) : Infinity) - (y.next ? parseTpe(y.next.time) : Infinity));
           }
-          l.liveFix = { src: pick.src, ...(pick.sec != null ? { sec: pick.sec } : {}), tag: pick.src === "live" ? (missedLive ? "趕不上前一班・改搭下一班（即時）" : "即時校正") : (missedLive ? "趕不上即時那班・改用下一班表定" : "沒有即時・用表定"), missed: missedLive, at: nowMs };
+          l.liveFix = { src: pick.src, ...(pick.sec != null ? { sec: pick.sec } : {}), tag: pick.src === "live" ? (missedLive ? "趕不上前一班・改搭下一班（即時）" : "即時校正") : (missedLive ? "趕不上即時那班・改用下一班時刻表" : "沒有即時・依時刻表"), missed: missedLive, at: nowMs };
           if (pick.src === "live") l.timeSrc = "livefix";
           metaChanged = true;
         } else {
@@ -1280,7 +1280,7 @@
           } else {
             dep = s0;
             ride = origRide;   // 保留原表定
-            l.liveFix = { src: "none", tag: "趕不上・沒有下一班資料，保留原表定", missed: true, at: nowMs };
+            l.liveFix = { src: "none", tag: "趕不上・沒有下一班資料，保留原時刻", missed: true, at: nowMs };
           }
           if (Array.isArray(l.alts)) {
             for (const a of l.alts) {

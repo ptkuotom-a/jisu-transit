@@ -2526,6 +2526,16 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
                 if (newDestMap[route.routeUID]) {
                   route.dest = destOf(route.routeUID, route.dirNum, newDestMap);
                 }
+                if ((card.dist == null || card.lat == null) && route.routeUID && route.stopUID && sor[route.routeUID]) {
+                  const seq = sor[route.routeUID].filter(x => (x.Direction === 1 ? 1 : 0) === (route.dirNum === 1 ? 1 : 0));
+                  for (const sr of seq) for (const st of sr.Stops || []) {
+                    if (st.StopUID === route.stopUID && Array.isArray(st.P) && Number.isFinite(st.P[0]) && Number.isFinite(st.P[1])) {
+                      card.lat = st.P[0]; card.lon = st.P[1];
+                      card.dist = haversine(loc.latitude, loc.longitude, st.P[0], st.P[1]);
+                      break;
+                    }
+                  }
+                }
               }
             }
             if (typeof window.render === "function") window.render();
@@ -3186,7 +3196,7 @@ async function traTdxLive(get, id, storedRows) {
     throw (isRate(tt.reason) ? tt.reason : tt.reason || new Error("台鐵時刻表讀取失敗"));
   }
   rows = traProcessRows(rows, delay);
-  return { kind: "tra", live, trains: rows, groups: groupTrains("tra", rows), note: live ? null : "誤點資訊暫時讀不到，只顯示表定時間" };
+  return { kind: "tra", live, trains: rows, groups: groupTrains("tra", rows), note: live ? null : "誤點資訊暫時讀不到，只顯示時刻表時間" };
 }
 
 async function traBoard(get, st) {
@@ -5358,7 +5368,7 @@ async function s2sLocalUpBatchRun({ c, shouldPause, onTick, gap } = {}) {
             const ver = (await s2sSha256(rawJsonStr)).slice(0, 16);
             const doc = {
               v: 1,
-              src: "TDX premium V3 Map/Estimation/Bus/S2STravelTime（歷史推估，不是表定）",
+              src: "TDX premium V3 Map/Estimation/Bus/S2STravelTime（歷史推估，不是時刻表）",
               c: st.c,
               name: nm,
               t: Date.now(),
@@ -5388,7 +5398,7 @@ async function s2sLocalUpBatchRun({ c, shouldPause, onTick, gap } = {}) {
             const ck = s2sCheckClient(st.c, nm, rawArr);
             const doc = {
               v: 1,
-              src: "TDX premium V3 Map/Estimation/Bus/S2STravelTime（歷史推估，不是表定）",
+              src: "TDX premium V3 Map/Estimation/Bus/S2STravelTime（歷史推估，不是時刻表）",
               c: st.c,
               name: nm,
               t: Date.now(),
@@ -10443,15 +10453,15 @@ async function planLive({ legs, busOnly, memo }) {
         if (B.kind === "tra" || B.kind === "thsr") {
           const hm0 = (leg.from.time || "").slice(11, 16);
           const row = (B.trains || []).find(t => (leg.number && String(t.no) === String(leg.number)) || t.time === hm0);
-          if (row) { const m = row.t + (row.delay || 0) - nowM; o.pill = { min: m < -600 ? m + 1440 : m, tag: row.delay == null ? "表定" : row.delay > 0 ? `即時・晚${row.delay}` : "即時・準點", live: row.delay != null, late: row.delay > 0, no: row.no }; o.no = row.no; o.trainType = row.type; }
+          if (row) { const m = row.t + (row.delay || 0) - nowM; o.pill = { min: m < -600 ? m + 1440 : m, tag: row.delay == null ? "" : row.delay > 0 ? `即時・晚${row.delay}` : "即時・準點", live: row.delay != null, late: row.delay > 0, no: row.no }; o.no = row.no; o.trainType = row.type; }
         } else {
           const head = leg.headsign;
           const lv = B.live ? (B.trains || []).filter(t => t.eta != null && nameHit(t.dest, head) && t.eta >= m0 - 1).sort((a, b) => a.eta - b.eta)[0] : null;
           if (lv) o.pill = { min: lv.eta, tag: "即時", live: true };
           else {
             const tt = (B.tt || []).filter(t => t.eta != null && nameHit(t.dest, head) && t.eta >= m0 - 1).sort((a, b) => a.eta - b.eta)[0];
-            if (tt) o.pill = { min: tt.eta, tag: tt.est ? "估算" : "表定", live: false };
-            else if (leg.tt) o.pill = { min: Math.max(0, m0), tag: "表定", live: false };   // 已依官方時刻表校正的班次（高雄輕軌沒有終點名可對）
+            if (tt) o.pill = { min: tt.eta, tag: tt.est ? "估算" : "", live: false };
+            else if (leg.tt) o.pill = { min: Math.max(0, m0), tag: "", live: false };   // 已依官方時刻表校正的班次（高雄輕軌沒有終點名可對）
           }
         }
       }
