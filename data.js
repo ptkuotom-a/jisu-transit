@@ -319,6 +319,32 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   // v2.60.45：/live/stops 先發出、不等它回來就同時讀雲端時刻表（兩者互不相依；以前排隊多等約 1～2 秒）
   const jlP = nearIds.length ? jisuStopsEta(nearIds, fresh ? 0 : 15000).catch(() => null) : Promise.resolve(null);
   const uncoveredStops = nearSt;
+  // v2.60.48：主機每 30 秒預組全台站牌即時（out/stops），/live/stops 一個請求就含附近各站所有路線的方向、到站、下一班與路線名。
+  // 它一回來就先畫到站（eta 早期階段），不等雲端時刻表分片、/live/routes 與站序；下面的完整流程照舊跑完後再取代。
+  let fullEarly = false;
+  if (typeof opt.onEarlyRows === "function" && nearIds.length) jlP.then(jl => {
+    const l = (jl && jl.list) || [];
+    if (!l.length || fullEarly) return;
+    const hasD2 = new Set();
+    for (const e of l) if (e && e.RouteUID && e.Direction === 2) hasD2.add(e.RouteUID);
+    const nmOf = new Map(nearSt.map(s => [s.StopUID, (s.StopName && s.StopName.Zh_tw) || ""]));
+    const seenQ = new Set(), rows = [];
+    for (const e of l) {
+      if (!e || !e.RouteUID || !e.StopUID) continue;
+      const d = normBusDir(e.Direction, e.RouteUID, hasD2.has(e.RouteUID)) === 1 ? 1 : 0;
+      const k = e.RouteUID + "|" + e.StopUID + "|" + d;
+      if (seenQ.has(k)) continue;
+      seenQ.add(k);
+      rows.push({ RouteUID: e.RouteUID, RouteName: { Zh_tw: resolveBusRouteName(e.RouteUID, e.RouteName && e.RouteName.Zh_tw) }, Direction: d, StopUID: e.StopUID,
+        StopName: { Zh_tw: nmOf.get(e.StopUID) || (e.StopName && e.StopName.Zh_tw) || "" },
+        EstimateTime: typeof e.EstimateTime === "number" ? e.EstimateTime : null, StopStatus: e.StopStatus,
+        ...(e.PlateNumb ? { PlateNumb: e.PlateNumb } : {}), ...(e.NextBusTime ? { NextBusTime: e.NextBusTime } : {}), src: "jisu-live" });
+    }
+    if (!rows.length) return;
+    rows.sort((a, b) => (stopDistMap.get(a.StopUID) ?? Infinity) - (stopDistMap.get(b.StopUID) ?? Infinity));
+    rows.liveOk = true; rows.otpFailed = false; rows.noLiveWhy = null; rows.quick = true;
+    try { opt.onEarlyRows(rows, nearSt); } catch (e) {}
+  }).catch(() => {});
 
   const noLiveRows = [];
   const normStNm = s => String(s || "").replace(/臺/g, "台").replace(/\s+/g, "").replace(/[（(].*?[)）]/g, "");
@@ -636,6 +662,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
     delete r._rec;
   }
 
+  fullEarly = true;
   if (typeof opt.onEarlyRows === "function") {
     try { opt.onEarlyRows(allRows, nearSt); } catch (e) {}
   }
@@ -2278,6 +2305,8 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
   for (const p of [favBusP, railP]) p.then(v => doneV.set(p, v), () => {});
   const settledOr = async (p, dflt) => (doneV.has(p) ? doneV.get(p) : dflt);
   let stage1Emitted = false;
+  // v2.60.48：eta 早期階段可能送兩次（/live/stops 快速版、完整版）；只畫較新的一次，公車完整結果出來後不再畫早期階段
+  let busFinal = false, earlySeq = 0, earlyShown = 0;
   const handleStopsEarly = async (stage1Near) => {
     if (!onBusEarly) return;
     if (stage1Emitted) return;
@@ -2325,7 +2354,8 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
   };
 
   const handleEarlyBus = async (earlyRows, earlyStops) => {
-    if (!onBusEarly) return;
+    if (!onBusEarly || busFinal) return;
+    const mySeq = ++earlySeq;
     try {
       const earlyBusR = { status: "fulfilled", value: [earlyRows, earlyStops] };
       const earlyBusStops = await busGroup(earlyBusR);
@@ -2341,6 +2371,8 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
         stage: "eta",
         favs: { bus: (earlyFavBus && earlyFavBus.bus) || {}, bike: {} }
       };
+      if (busFinal || mySeq < earlyShown) return;
+      earlyShown = mySeq;
       if (onBusEarly) onBusEarly(earlyObj);   // Opus：不退到 onEarly（定時更新不給 onBusEarly，就不走提早階段）
     } catch (e) {}
   };
@@ -2402,6 +2434,8 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
     if (railR_.status === "fulfilled") exitHeal(railR_.value);                               // 附近捷運站沒有出口資料
   } catch (e) {}
   const busStops = await busGroup(busR_);
+  busFinal = true;
+  if (doBus && typeof window !== "undefined") window.__realDataShown = true;   // v2.60.48：第一次公車完整結果算完後，之後的更新照舊等站序／終點／方向齊了再畫
   // v2.36.3：YouBike 還沒好 → 先把公車、軌道交給畫面（onEarly），YouBike 好了再回完整結果
   let bikeR_ = null; bikeS.then(r => { bikeR_ = r; });
   await Promise.resolve(); await Promise.resolve();
@@ -2463,7 +2497,9 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
       if (cached) sor[uid] = cached;
       else wantSor.push(uid);
     }
-    const isFirstBoot = typeof window !== "undefined" && !window.__firstFrameRendered;
+    // v2.60.48：以前用 __firstFrameRendered，開機先畫快照就被設成已畫過，第一次真資料反而要等站序／終點／方向（約 1 秒）才出現。
+    // 改看「真資料是否已畫過」：開機（含有快照時）都先畫、站序等放背景補；之後的更新照舊等齊再畫。
+    const isFirstBoot = typeof window !== "undefined" && !window.__realDataShown;
 
     if (!isFirstBoot && wantSor.length) {
       const got = await cloudSor(wantSor).catch(() => ({}));
