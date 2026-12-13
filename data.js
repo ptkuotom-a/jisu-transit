@@ -7200,7 +7200,8 @@ if (typeof window !== "undefined") {
 }
 const PLAN_MODE = s => { const m = ((s.transport || {}).mode || "") + " " + ((s.transport || {}).category || "");
   return /bus/i.test(m) ? "bus" : /lrt|light/i.test(m) ? "lrt" : /thsr|hsr|high/i.test(m) ? "thsr" : /mrt|metro|subway/i.test(m) ? "mrt" : /tra|rail|train/i.test(m) ? "tra" : "bus"; };
-const pPlace = (p, time) => { const pl = (p && p.place) || {}, loc = pl.location || {}; return { name: pl.name || null, type: pl.type || null, lat: loc.lat ?? null, lon: loc.lng ?? null, time: (p && p.time) || null }; };
+const RAIL_SK_RE = /^(TRTC|NTMC|TYMC|TMRT|KRTC|KLRT|NTDLRT|NTALRT|TRA|THSR|AFR|MK)_[A-Z0-9]+$/;
+const pPlace = (p, time) => { const pl = (p && p.place) || {}, loc = pl.location || {}; const sk = (typeof pl.stopKey === "string" && pl.stopKey) || (typeof pl.stopUID === "string" && RAIL_SK_RE.test(pl.stopUID) ? pl.stopUID : ""); return { name: pl.name || null, type: pl.type || null, lat: loc.lat ?? null, lon: loc.lng ?? null, time: (p && p.time) || null, ...(sk ? { sk } : {}) }; };
 const tms = s => s ? Date.parse(s + "+08:00") : null;
 // TDX MaaS 的輕軌路段 headsign 常是字串 "nan"（資料缺值），當成沒有終點
 const planHead = h => { h = String(h ?? "").trim(); return /^(nan|null|undefined|none|-)?$/i.test(h) ? "" : h; };
@@ -7908,7 +7909,7 @@ function rpBusSec(b, dep, live, isoT, alts) {
 function rpRoute(net, S, J, o, d) {
   const { trips } = net, sec = [], isoT = ms => isoTpe(ms);
   const stOf = k => S.info.get(k) || { name: k.split(":")[1], lat: null, lon: null };
-  const place = (k, t) => { const s = stOf(k); return { time: isoT(t), place: { name: s.name, type: "station", location: s.lat != null ? { lat: s.lat, lng: s.lon } : {} } }; };
+  const place = (k, t) => { const s = stOf(k); return { time: isoT(t), place: { name: s.name, type: "station", stopKey: String(k || "").replace(":", "_"), location: s.lat != null ? { lat: s.lat, lng: s.lon } : {} } }; };
   const free = (p, t) => ({ time: isoT(t), place: { name: p.name || null, type: "location", location: { lat: p.lat, lng: p.lon } } });
   const r0 = J.rides[0], t0 = trips[r0.ti], dep0 = t0.pts[r0.b][2];
   const stop = (x, t) => ({ time: isoT(t), place: { name: rpStopNm(x), type: "stop", location: x.P ? { lat: x.P[0], lng: x.P[1] } : {} } });

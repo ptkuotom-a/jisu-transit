@@ -2277,7 +2277,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.49';   // 要跟 sw.js 的 VERSION（jisu-v2.60.49）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.51';   // 要跟 sw.js 的 VERSION（jisu-v2.60.51）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -7492,6 +7492,7 @@ async function mapPickOk(btn) {
 /* 路線詳情：分段清單（上下車站、沿途停靠站、出入口）＋地圖＋即時到站 */
 function openPlanDetail(i) {
   const P = S.plan; P.sel = i; P.live = {}; P.open = {}; P.liveAt = 0; P.liveErr = null; P.thsrCrowd = null;
+  planLoadRailXfer();
   if (S.page === 'planDetail') { planMapKey = null; $('#routePage').scrollTop = 0; renderPage(); return; }
   stackPush(() => { S.page = 'planDetail'; planMapKey = null; $('#routePage').scrollTop = 0; renderPage(); });
   planLoadLive();
@@ -8122,6 +8123,96 @@ function xLeg(l, i, L, c, r, T, posInT) {
   for (const t of l.thru || []) h += `<div class="xsg th" style="--c:${c}"><div class="rl"><div class="sl"></div></div><div class="by">${I.thru}免轉乘 <b>${esc(t.name || '')}</b> ${xT(t.time)}<span class="xc g">同一班車，不用下車</span></div></div>`;
   return h;
 }
+let RAIL_XFER = null, RAIL_XFER_P = null;
+function planLoadRailXfer() {
+  if (RAIL_XFER || RAIL_XFER_P) return RAIL_XFER_P;
+  RAIL_XFER_P = fetch('./data/rail_transfers.json')
+    .then(r => r.ok ? r.json() : null)
+    .then(d => {
+      if (d && d.transfers && typeof d.transfers === 'object') {
+        RAIL_XFER = d.transfers;
+        if (S.page === 'planDetail') renderPage();
+      }
+      return RAIL_XFER;
+    })
+    .catch(() => null);
+  return RAIL_XFER_P;
+}
+let RAIL_SK_IDX = null, RAIL_SK_RAW = null;
+function railSkIndex() {
+  try {
+    const raw = localStorage.getItem('jisu_rail_stations') || '';
+    if (raw === RAIL_SK_RAW && RAIL_SK_IDX) return RAIL_SK_IDX;
+    RAIL_SK_RAW = raw;
+    const idx = Object.create(null);
+    if (raw) {
+      const c = JSON.parse(raw);
+      for (const [sysKey, v] of Object.entries((c && c.systems) || {})) {
+        for (const s of (v && v.stations) || []) {
+          if (!s || !s.id || !s.name) continue;
+          const op = String(s.op || sysKey || '').toUpperCase();
+          const nm = stNorm(s.name);
+          if (!op || !nm) continue;
+          const k = op + '|' + nm, sk = op + '_' + String(s.id);
+          if (!(k in idx)) idx[k] = sk;
+          else if (idx[k] !== sk) idx[k] = null;
+        }
+      }
+    }
+    RAIL_SK_IDX = idx;
+  } catch (e) {
+    RAIL_SK_IDX = Object.create(null);
+  }
+  return RAIL_SK_IDX;
+}
+function railSysKey(sys) {
+  if (!sys) return '';
+  if (sys === 'tra') return 'TRA';
+  if (sys === 'thsr') return 'THSR';
+  return sys;
+}
+function railStopKey(place, sys) {
+  if (place && place.sk) return place.sk;
+  const op = railSysKey(sys), nm = stNorm(place && place.name);
+  if (!op || !nm) return null;
+  return railSkIndex()[op + '|' + nm] || null;
+}
+function railXferEntry(aKey, bKey) {
+  if (!RAIL_XFER || !aKey || !bKey || aKey === bKey) return null;
+  if (!Object.prototype.hasOwnProperty.call(RAIL_XFER, aKey)) return null;
+  const row = RAIL_XFER[aKey];
+  if (!row || !Object.prototype.hasOwnProperty.call(row, bKey)) return null;
+  return row[bKey] || null;
+}
+function railXferTime(sec) {
+  const s = Math.round(Number(sec));
+  if (!Number.isFinite(s) || s < 0) return '';
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60), r = s % 60;
+  return r ? `${m} 分 ${r} 秒` : `${m} 分`;
+}
+function railXferSrc(src) {
+  const s = String(src || '');
+  if (s.startsWith('tdx_')) return '官方';
+  if (s === 'gtfs_pathways') return '站內通道實測';
+  return '估算';
+}
+function railXferLine(A, B, sa, sb) {
+  if (!RAIL_XFER || !A || !B || !A.to || !B.from) return '';
+  const isRail = (l, s) => l.kind !== 'bike' && l.kind !== 'walk' && l.kind !== 'wait' && l.mode !== 'bus' && s !== 'bus' && s !== 'bike';
+  if (!isRail(A, sa) || !isRail(B, sb)) return '';
+  const aKey = railStopKey(A.to, sa), bKey = railStopKey(B.from, sb);
+  const e = railXferEntry(aKey, bKey);
+  if (!e) return '';
+  const dm = Number(e.dist_m), sec = Number(e.sec);
+  if (!Number.isFinite(dm) || !Number.isFinite(sec)) return '';
+  const tStr = railXferTime(sec);
+  if (!tStr) return '';
+  const pm = typeof e.notes === 'string' ? /同層平行跨月台僅\s*(\d+)\s*s/.exec(e.notes) : null;
+  const par = pm ? `・同層平行轉乘依方向最快約 ${pm[1]} 秒` : '';
+  const txt = `轉乘表：步行約 ${Math.round(dm)} 公尺・約 ${tStr}（${railXferSrc(e.src)}）${par}`;
+  return `<div class="xds">${I.walk}${esc(txt)}</div>`;
+}
 // 轉乘：兩段車中間（步行／等車／YouBike）合成一格
 function xXfer(A, B, mid, LA, LB) {
   const gap = Math.max(0, Math.round((Date.parse(B.from.time + '+08:00') - Date.parse(A.to.time + '+08:00')) / 60000));
@@ -8153,6 +8244,7 @@ function xXfer(A, B, mid, LA, LB) {
     h += `<div class="xds">${bikes.length ? I.bike : walks.length ? I.walk : I.clock}${mvTxt}${mvTxt && wait ? ' <span class="m">＋</span> ' : ''}${wait ? `等車${wait}分` : ''}${ap ? '<span class="m">（步行為估算）</span>' : ''}</div>`;
     if (gap > 0) h += `<div class="xbar"><i class="w" style="width:${Math.min(100, Math.round(mv / gap * 100))}%"></i><i class="q" style="width:${Math.max(0, 100 - Math.round(mv / gap * 100))}%"></i></div>`;
   }
+  h += railXferLine(A, B, sa, sb);
   return h + `</div></div>`;
 }
 function detailHtml() {
