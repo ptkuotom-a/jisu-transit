@@ -9139,7 +9139,7 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
 
 // v2.60.7：OpenTripPlanner（經 Worker POST /otp/plan，要登入）：全國時刻表＋YouBike 即時車位。
 // 有路線就直接用，不再問 Google／TDX；沒登入、OTP 沒設定（503）、找不到（404）、逾時（15 秒）或任何錯誤都回 null，照原本流程規劃
-const OTP_MS = 15000;
+const OTP_MS = 25000;   // v2.60.49：Worker 主查詢等到 20 秒、整體最多 22 秒，這裡多留 3 秒網路時間
 async function otpPlanTry({ o, d, modes, yb, when, time, onUpd }) {
   if (!getSession() || !o || !d || o.lat == null || d.lat == null) return null;
   const isArr = when === "arr";
