@@ -2277,7 +2277,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.51';   // 要跟 sw.js 的 VERSION（jisu-v2.60.51）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.53';   // 要跟 sw.js 的 VERSION（jisu-v2.60.53）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -3038,11 +3038,32 @@ function fetchOtpStopsInView() {
     return 12742000 * Math.asin(Math.sqrt(Math.min(1, a)));
   };
 
-  let qTiles = missing;
-  const qMinLat0 = +(Math.min(...missing.map(t => t.la)) * 0.01).toFixed(4);
-  const qMaxLat0 = +((Math.max(...missing.map(t => t.la)) + 1) * 0.01).toFixed(4);
-  const qMinLon0 = +(Math.min(...missing.map(t => t.lo)) * 0.01).toFixed(4);
-  const qMaxLon0 = +((Math.max(...missing.map(t => t.lo)) + 1) * 0.01).toFixed(4);
+  // v2.60.53：開機時定位會連續微調地圖中心，每跨一格就多一次 /otp/stops（實測 3～4 秒內 4 次）。
+  // 查詢時順便帶上畫面外的格子：先試四周各一圈；太大（對角線超過 5.5 公里）就每個方向只往畫面邊緣較靠近的那一側多一格。
+  // 之後小幅移動直接用快取，不再發請求。
+  let padded = missing;
+  {
+    const nearLo = (lo, hi, v0, v1) => (v0 - lo * 0.01) <= ((hi + 1) * 0.01 - v1);   // 畫面靠近格子下緣（南／西）？
+    const sLat = nearLo(rMinLat, rMaxLat, minLat, maxLat), sLon = nearLo(rMinLon, rMaxLon, minLon, maxLon);
+    const tries = [[rMinLat - 1, rMaxLat + 1, rMinLon - 1, rMaxLon + 1],
+      [sLat ? rMinLat - 1 : rMinLat, sLat ? rMaxLat : rMaxLat + 1, sLon ? rMinLon - 1 : rMinLon, sLon ? rMaxLon : rMaxLon + 1]];
+    for (const [a1, a2, o1, o2] of tries) {
+      if (boxDiagM(a1 * 0.01, o1 * 0.01, (a2 + 1) * 0.01, (o2 + 1) * 0.01) > 5500) continue;
+      const ring = [];
+      for (let la = a1; la <= a2; la++) for (let lo = o1; lo <= o2; lo++) {
+        if (la >= rMinLat && la <= rMaxLat && lo >= rMinLon && lo <= rMaxLon) continue;
+        const key = `${la},${lo}`, c = stopGridCache.get(key);
+        if ((!c || now - c.t >= 5 * 60 * 1000) && !stopGridPending.has(key)) ring.push({ la, lo, key });
+      }
+      padded = missing.concat(ring);
+      break;
+    }
+  }
+  let qTiles = padded;
+  const qMinLat0 = +(Math.min(...padded.map(t => t.la)) * 0.01).toFixed(4);
+  const qMaxLat0 = +((Math.max(...padded.map(t => t.la)) + 1) * 0.01).toFixed(4);
+  const qMinLon0 = +(Math.min(...padded.map(t => t.lo)) * 0.01).toFixed(4);
+  const qMaxLon0 = +((Math.max(...padded.map(t => t.lo)) + 1) * 0.01).toFixed(4);
   if (boxDiagM(qMinLat0, qMinLon0, qMaxLat0, qMaxLon0) > 5800) {
     const cLat = (minLat + maxLat) / 2, cLon = (minLon + maxLon) / 2;
     const sorted = missing.slice().sort((x, y) => {

@@ -280,6 +280,19 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
 
   // v2.60.30：附近站牌一律只問 OTP（/otp/stops?bus=1，含公路客運、不合併同名站）；讀不到時不退回雲端舊清單或快取
   const otpP = otpNearStops(lat, lon, qStop, fresh);
+  // v2.60.53：雲端時刻表索引（/bus/sch/meta）跟位置無關，和附近站牌同時問（以前等站牌回來才問，約多等 1 秒）
+  const schMetaP = schMetaGet().catch(() => null);
+  // v2.60.53：上次在附近（3 公里內）用到的縣市，現在就先開始讀時刻表分片（以前等站牌回來才知道縣市）
+  const bdEarly = new Map();
+  try {
+    const nc = JSON.parse(localStorage.getItem("jisu_near_cities") || "null");
+    if (nc && Array.isArray(nc.c) && haversine(+lat, +lon, +nc.lat, +nc.lon) <= 3000) {
+      for (const city of nc.c.slice(0, 4)) if (typeof city === "string" && city) {
+        const p = schMetaP.then(m => m ? bdCity(city, m) : null).catch(() => null);
+        bdEarly.set(city, p);
+      }
+    }
+  } catch (e) {}
   const stopsP = otpP.then(o => o ? { cov: 1, d: o.d.filter(a => !/^THB/.test(a[0])), src: "otp" } : null).catch(() => null);
   const thbP = otpP.then(o => o ? { list: o.d.filter(a => /^THB/.test(a[0])).map(stopUnpack) } : null).catch(() => null);
   // v2.60.30：開機附近僅用自建 jisu-live（/live/stops、/live/route）＋雲端時刻表，不再打舊開放資料或官網站牌
@@ -351,8 +364,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   const recsByCity = new Map();
   const routeRecMap = new Map();
   if (uncoveredStops.length) {
-    let schMetaAll = null;
-    try { schMetaAll = await authedGet("/bus/sch/meta"); } catch (e) {}
+    const schMetaAll = await schMetaP;   // v2.60.53：開頭就已送出，這裡只等結果（失敗＝null，和以前一樣退回手機快取）
 
     const cityMap = new Map();
     for (const s of uncoveredStops) {
@@ -370,7 +382,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
       const job = (async () => {
         let recs = null;
         try {
-          const x = await bdCity(city, schMetaAll);
+          const x = (bdEarly.has(city) ? await bdEarly.get(city) : null) || await bdCity(city, schMetaAll);
           if (x && Array.isArray(x.recs)) recs = x.recs;
         } catch (e) {}
         if (!recs) {
@@ -396,6 +408,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
       if (city === "NewTaipei") wantCities.add("Taipei");
       else if (city === "Taipei") wantCities.add("NewTaipei");
     }
+    try { if (wantCities.size) localStorage.setItem("jisu_near_cities", JSON.stringify({ lat: +lat, lon: +lon, c: [...wantCities].slice(0, 4) })); } catch (e) {}   // v2.60.53：下次開機先讀
     await Promise.allSettled([...wantCities].map(city => loadRecs(city)));
 
     const seenRoutes = new Set();
@@ -574,11 +587,17 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
         }
       }
       if (needSorUids.length) {
-        const gotSor = await cloudSor(needSorUids).catch(() => ({}));
-        for (const uid of needSorUids) {
-          const arr = gotSor && gotSor[uid];
-          if (Array.isArray(arr) && arr.length) sorMem.set("uid|" + uid, arr);
-        }
+        // v2.60.53：站序只用來補站名（以站名對回到站），開機第一次最多等 1.2 秒就先畫（以前整個等完，實測 5～7 秒）；
+        // 沒等到的照舊在背景收進 sorMem，下一次更新就用得到。之後的更新仍照舊等站序齊。
+        const sorP = cloudSor(needSorUids).catch(() => ({})).then(gotSor => {
+          for (const uid of needSorUids) {
+            const arr = gotSor && gotSor[uid];
+            if (Array.isArray(arr) && arr.length) sorMem.set("uid|" + uid, arr);
+          }
+        });
+        const firstBoot = typeof window !== "undefined" && !window.__realDataShown;
+        if (firstBoot) await Promise.race([sorP, new Promise(res => setTimeout(res, 1200))]);
+        else await sorP;
       }
       const uidStopNames = new Map();
       for (const [uid, list] of jrMap) {
@@ -1677,14 +1696,40 @@ if (typeof window !== "undefined") {
 const sorMem = new Map();
 // v2.42.0：站序先問雲端（Worker 讀 KV 分片，不打 TDX）。雲端沒有這條路線或還沒建這個縣市，才退回 TDX。
 // 回傳 { RouteUID: [各方向／支線站序] }，格式同 sorPack。
+// v2.60.53：每 20 條一批改成各批同時送出（以前一批等一批，每批約 1～6 秒）；
+// 同一條路線已有請求在路上（例如開機背景補站序與附近到站同時要）就共用那一次，不重複問。
+// 同一個來源再合併：30 毫秒內各處要的路線先收在一起，再每 20 條一批送出（Worker 一次最多 20 條、回應上限 256 KB，不能再加大）。
+const sorInflight = new Map();   // 路線代碼 → 那一批請求的 Promise<{ RouteUID: [站序…] }>（失敗回 {}）
+let sorPend = null;              // 還沒送出的那一輪 { set: 路線代碼, p: 送出後 resolve }
+function sorEnqueue(uids) {
+  if (!sorPend) {
+    const q = { set: new Set() };
+    q.p = new Promise(res => setTimeout(() => {
+      if (sorPend === q) sorPend = null;
+      const all = [...q.set].filter(u => !sorInflight.has(u));
+      for (let i = 0; i < all.length; i += 20) {
+        const part = all.slice(i, i + 20);
+        const p = authedGet("/bus/sor/route?uids=" + part.map(enc).join(",")).then(j => {
+          const m = {};
+          for (const r of (j && j.list) || []) (m[r.RouteUID] = m[r.RouteUID] || []).push(r);
+          return m;
+        }, () => ({}));
+        for (const u of part) sorInflight.set(u, p);
+        p.finally(() => { for (const u of part) if (sorInflight.get(u) === p) sorInflight.delete(u); });
+      }
+      res();
+    }, 30));
+    sorPend = q;
+  }
+  for (const u of uids) sorPend.set.add(u);
+  return sorPend.p;
+}
 async function cloudSor(uids) {
   const want = [...new Set((uids || []).filter(Boolean))].slice(0, 60), out = {};
-  for (let i = 0; i < want.length; i += 20) {
-    try {
-      const j = await authedGet("/bus/sor/route?uids=" + want.slice(i, i + 20).map(enc).join(","));
-      for (const r of (j && j.list) || []) (out[r.RouteUID] = out[r.RouteUID] || []).push(r);
-    } catch (e) { if (/登入|NO_PROXY/.test(String(e && e.message))) break; }
-  }
+  const mine = want.filter(u => !sorInflight.has(u));
+  if (mine.length) await sorEnqueue(mine);
+  const batches = [...new Set(want.map(u => sorInflight.get(u)).filter(Boolean))];
+  for (const m of await Promise.all(batches)) for (const [u, rows] of Object.entries(m || {})) if (!out[u]) out[u] = rows;
   return out;
 }
 // v2.43.0：公車／公路客運時刻表（雲端 /bus/sch/route，資料格式見 Worker schPut 說明）。手機快取一天。
