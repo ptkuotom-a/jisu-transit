@@ -143,15 +143,12 @@ async function odMemoGet(path, ms, timeoutMs = 15000) {   // 同一網址 ms 毫
   const v = await odGet(path, timeoutMs); if (!v.err) odMemo.set(path, { t: Date.now(), v });   // 部分來源失敗的結果不重用 if (odMemo.size > 40) odMemo.delete(odMemo.keys().next().value);
   return v;
 }
-function odWarm() {}   // 2026-11-30：不再預熱官網／市府資料（只讀 OTP 與自建 JSON）
 const YB_CLOUD = new Set(["TPE", "NWT", "TAO", "TXG", "HSZ", "HSQ", "MIA", "CYI", "CYQ", "KHH", "TNN", "PIF", "TTT"]);
 const YB_CLOUD_CITY = new Set(["Taipei", "NewTaipei", "Taoyuan", "Taichung", "Hsinchu", "HsinchuCounty", "MiaoliCounty", "Chiayi", "ChiayiCounty", "Kaohsiung", "Tainan", "PingtungCounty", "TaitungCounty"]);
 const isCloudBike = uid => YB_CLOUD.has((uid || "").slice(0, 3));
 const OD_BIKE = new Set(["TPE", "NWT"]);                       // 備援：雙北市府開放資料
 const isOdBike = uid => OD_BIKE.has((uid || "").slice(0, 3));
-// 2026-11-30：不再使用 YouBike 官網 feed（改讀 /od/yblive）
-const YB_AREA = { "00": "TPE", "05": "NWT", "07": "TAO", "01": "TXG", "09": "HSZ", "10": "HSZ", "0B": "HSQ", "0A": "MIA", "08": "CYI", "11": "CYQ", "12": "KHH", "13": "TNN", "14": "PIF", "15": "TTT" };
-let ybFeedP = null, ybFeedInFlight = null, ybFeedAt = 0, ybFeedSnap = null, ybUploadBusy = false;
+let ybFeedP = null, ybFeedInFlight = null, ybFeedAt = 0, ybFeedSnap = null;
 function youbikeFeed(fresh) {   // 2026-11-30：全台 YouBike 即時車位改讀 Worker /od/yblive（otp-a1 上餵給 OTP 的 GBFS），不再直接打 YouBike 官網
   if (ybFeedInFlight) return ybFeedInFlight;
   if (!fresh && ybFeedP && Date.now() - ybFeedAt < 60000) return ybFeedP;
@@ -170,7 +167,6 @@ function youbikeFeed(fresh) {   // 2026-11-30：全台 YouBike 即時車位改�
   ybFeedP = p;
   return p;
 }
-function ybMaybePush() {}   // 2026-11-30：站點名單改由 otp-a1 的 GBFS 提供，不再把官網名單上傳雲端
 function withoutBikeLive(s) {
   return { ...s, AvailableRentBikes: null, AvailableReturnBikes: null, AvailableRentBikesDetail: null, ServiceStatus: null, SrcUpdateTime: null, UpdateTime: null, src: null };
 }
@@ -178,7 +174,6 @@ function withYoubikeFeed(stations, map) {
   return stations.map(s => map[s.StationUID] ? { ...withoutBikeLive(s), ...map[s.StationUID], src: "yb" } : withoutBikeLive(s));
 }
 const inNorth = (lat, lon) => lat > 24.6 && lat < 25.35 && lon > 121.25 && lon < 122.05;   // 雙北大致範圍（開放資料讀不到時判斷用）
-const ODB_ERR = "台北、新北開放資料暫時連不上，請稍後下拉更新";
 // 台北市公車用臺北市開放資料；新北、公路客運各先用官方即時來源
 const isTpeR = uid => /^TPE/.test(uid || "");
 // 附近／某站牌的預估到站：附近只有台北市公車站牌 → 0 次 TDX；有其他站牌 → 照舊 1 次 TDX NearBy，只取非 TPE 的部分
@@ -201,10 +196,7 @@ const isKhhR = uid => /^(KHH|LIE)/.test(uid || "");   // 高雄、連江都走 t
 const isKinR = uid => /^KIN/.test(uid || "");
 const CITYBUS = new Set(["KEE", "ILA", "HSQ", "MIA", "CHA", "NAN", "YUN", "CYI", "CYQ", "PIF", "HUA", "TTT", "PEN"]);
 const isCitybusR = uid => CITYBUS.has((uid || "").slice(0, 3));
-// v2.49.20：附近站牌與預估到站不再呼叫 TDX；讀不到即時時以雲端時刻表補路線，到站欄位顯示「暫無即時資料」
-const NEAR_OK = new Set(["TPE", "NWT", "THB"]);
 const isThbStop = s => /^THB/.test((s && s.StopUID) || "");
-const DIR12_PFX = new Set(["CHA", "CYI", "CYQ", "PIF", "TTT"]);
 function normBusDir(rawDir, uid, hasDir2 = false) {
   if (rawDir === 2) return 1;
   if (rawDir === 1) return hasDir2 ? 0 : 1;
@@ -276,7 +268,6 @@ function schNextHmForStop(rec, stopUID, stopName, nowMs = Date.now()) {
 }
 async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {}) {
   const qStop = geoKey ? +geoKey.split(",")[2] : Math.min(r + 100, 1000);
-  const gKey = geoKey || (`s|${(+lat).toFixed(3)},${(+lon).toFixed(3)},${qStop}`);
 
   // v2.60.30：附近站牌一律只問 OTP（/otp/stops?bus=1，含公路客運、不合併同名站）；讀不到時不退回雲端舊清單或快取
   const otpP = otpNearStops(lat, lon, qStop, fresh);
@@ -549,7 +540,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   const seenJR = new Set();
   for (const r of noLiveRows) {
     if (!r.RouteUID || !r.noLive) continue;
-    const candUid = r.SubRouteUID && !/^(TPE|NWT|TAO|KHH|TNN)/.test(r.RouteUID) ? r.RouteUID : r.RouteUID;
+    const candUid = r.RouteUID;
     if (!seenJR.has(candUid)) { seenJR.add(candUid); needJisuRoute.push(candUid); }
   }
   if (needJisuRoute.length) {
@@ -689,30 +680,6 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   return allRows;
 }
 // v2.60.30：附近站牌清單統一由 OTP 提供，移除舊雲端站牌函式
-const NEAR_STOPDYNA_MAX = 40;
-// Opus：雙北的 StopDyna 回的路線編號要和這一列的路線一致（雲端 RouteUID＝前綴＋pda 路線編號）；公路客運用對照表，不比
-const pdaRouteOk = (city, routeUID, hit) => city === "THB" || !hit || !hit.pdaRoute || !routeUID || String(routeUID).slice(3) === String(hit.pdaRoute);
-let pdaThbMapData = null;
-let pdaThbMapPromise = null;
-
-async function loadPdaThbMap() {
-  if (pdaThbMapData) return pdaThbMapData;
-  if (!pdaThbMapPromise) {
-    pdaThbMapPromise = (async () => {
-      try {
-        const res = await fetch("./data/pda-thb-map.json");
-        if (!res.ok) return null;
-        pdaThbMapData = await res.json();
-        return pdaThbMapData;
-      } catch (e) {
-        return null;
-      } finally {
-        pdaThbMapPromise = null;
-      }
-    })();
-  }
-  return pdaThbMapPromise;
-}
 
 // v2.60.45：一次查多條路線的自建即時（Worker /live/routes）。回 Map（路線 → list，只含有資料的路線）；Worker 沒有這個端點或失敗 → null（呼叫端退回逐條查）
 async function jisuRoutesEta(uids, ttl = 15000) {
@@ -768,30 +735,6 @@ async function jisuStopsEta(ids, ttl = 15000) {   // v2.60.24：附近站牌的�
     return null;
   }
 }
-function thbSubs(routeUID, dirNum, sor) {
-  const rows = (sor || []).filter(r => r.RouteUID === routeUID);
-  const ordered = [...rows.filter(r => (r.Direction === 1 ? 1 : 0) === dirNum), ...rows.filter(r => (r.Direction === 1 ? 1 : 0) !== dirNum)];
-  const out = [], seen = new Set();
-  for (const r of ordered) {
-    const sub = r.SubRouteUID;
-    if (!/^THB[0-9A-Za-z]{2,12}$/.test(sub || "") || seen.has(sub)) continue;
-    seen.add(sub); out.push(`${sub}:${r.Direction === 1 ? 1 : 0}`);
-    if (out.length === 4) break;
-  }
-  return out;
-}
-// 2026-11-30：thbRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-function citybusStops(routeUID, sor) {
-  const sample = rows => {
-    const a = (rows || []).slice().sort((x, y) => (x.StopSequence || 0) - (y.StopSequence || 0));
-    if (a.length <= 8) return a.map(x => x.StopUID).filter(Boolean);
-    return Array.from({ length: 8 }, (_, i) => a[Math.round(i * (a.length - 1) / 7)].StopUID).filter(Boolean);
-  };
-  const rows = (sor || []).filter(x => x.RouteUID === routeUID);
-  const one = d => rows.filter(x => (x.Direction === 1 ? 1 : 0) === d).sort((a, b) => (b.Stops || []).length - (a.Stops || []).length)[0];
-  const a = one(0), b = one(1);
-  return b ? [a ? sample(a.Stops) : [], sample(b.Stops)].join("|") : a ? sample(a.Stops).join(",") : "";
-}
 // 子路線車的短標示：中山幹線(綠線) + CYI0714A1 → 「綠A」；主線（SubRouteUID 等於路線或路線碼+0x）不標
 function subTag(routeUID, route, sub) {
   if (!sub || sub === routeUID || !sub.startsWith(routeUID) || sub.length !== routeUID.length + 2) return "";
@@ -799,500 +742,11 @@ function subTag(routeUID, route, sub) {
   const m = /[(（]([^()（）]{1,3}?)線[)）]/.exec(route || "");
   return (m ? m[1] : "支") + L.toUpperCase();
 }
-// 2026-11-30：citybusRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-function mapHszToTdx(j, routeUID, sor) {
-  if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
-  const upd = j.upd || new Date().toISOString();
-  const sorDirs = sor.filter(s => s && s.RouteUID === routeUID);
-  if (!sorDirs.length) return null;
-
-  const hav = (la1, lo1, la2, lo2) => {
-    if (typeof haversine === "function") return haversine(la1, lo1, la2, lo2);
-    const R = 6371000, t = d => d * Math.PI / 180;
-    const a = Math.sin(t(la2 - la1) / 2) ** 2 + Math.cos(t(la1)) * Math.cos(t(la2)) * Math.sin(t(lo2 - lo1) / 2) ** 2;
-    return Math.round(2 * R * Math.asin(Math.sqrt(a)));
-  };
-
-  const list = [];
-  for (const dirObj of j.dirs) {
-    const hStops = dirObj && Array.isArray(dirObj.stops) ? dirObj.stops : [];
-    if (!hStops.length) continue;
-
-    // 挑 sor 中同 RouteUID 的方向：以站名重合數最多者（同分時看首站名相同）
-    let bestSorDir = null, maxOverlap = -1, firstMatched = false;
-    for (const cand of sorDirs) {
-      const cStops = cand.Stops || [];
-      const cNames = new Set(cStops.map(s => s.StopName && s.StopName.Zh_tw).filter(Boolean));
-      let overlap = 0;
-      for (const s of hStops) {
-        if (s.name && cNames.has(s.name)) overlap++;
-      }
-      const firstSame = !!(hStops[0] && cStops[0] && hStops[0].name && (cStops[0].StopName && cStops[0].StopName.Zh_tw) === hStops[0].name);
-      if (overlap > maxOverlap || (overlap === maxOverlap && firstSame && !firstMatched)) {
-        maxOverlap = overlap;
-        firstMatched = firstSame;
-        bestSorDir = cand;
-      }
-    }
-    if (!bestSorDir || maxOverlap <= 0) continue;
-
-    const candStops = bestSorDir.Stops || [];
-    const tdxDir = bestSorDir.Direction;
-
-    // 官網每站對到該方向 Stops 中站名相同且距離最近（<300m，沒有座標就只看站名、依序號最近）的 StopUID；對不到的略過
-    for (const hs of hStops) {
-      if (!hs.name) continue;
-      const matched = candStops.filter(s => (s.StopName && s.StopName.Zh_tw) === hs.name);
-      if (!matched.length) continue;
-
-      let pickedStop = null;
-      const hsHasCoord = hs.lat != null && hs.lon != null;
-      const withCoord = matched.filter(s => {
-        const p = s.StopPosition || (Array.isArray(s.P) ? { PositionLat: s.P[0], PositionLon: s.P[1] } : null);
-        return p && p.PositionLat != null && p.PositionLon != null;
-      });
-
-      if (hsHasCoord && withCoord.length > 0) {
-        let minDist = Infinity;
-        for (const cs of withCoord) {
-          const p = cs.StopPosition || { PositionLat: cs.P[0], PositionLon: cs.P[1] };
-          const d = hav(+hs.lat, +hs.lon, +p.PositionLat, +p.PositionLon);
-          if (d < 300 && d < minDist) {
-            minDist = d;
-            pickedStop = cs;
-          }
-        }
-      } else {
-        let minSeqDiff = Infinity;
-        for (const cs of matched) {
-          const diff = Math.abs((cs.StopSequence ?? 0) - (hs.seq ?? 0));
-          if (diff < minSeqDiff) {
-            minSeqDiff = diff;
-            pickedStop = cs;
-          }
-        }
-      }
-
-      if (!pickedStop || !pickedStop.StopUID) continue;
-
-      const item = {
-        RouteUID: routeUID,
-        StopUID: pickedStop.StopUID,
-        Direction: tdxDir,
-        ...(hs.EstimateTime != null ? { EstimateTime: hs.EstimateTime } : {}),
-        StopStatus: hs.StopStatus ?? 1,
-        ...(hs.PlateNumb ? { PlateNumb: hs.PlateNumb } : {}),
-        ...(hs.NextBusTime ? { NextBusTime: nbIso(hs.NextBusTime) } : {}),
-        SrcUpdateTime: upd
-      };
-      list.push(item);
-    }
-  }
-
-  if (!list.length) return null;
-  return { list, upd, src: "hccg" };
-}
-// 2026-11-30：hszRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-function mapTcgoToTdx(j, routeUID, sor) {
-  if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
-  try {
-    const upd = j.upd || new Date().toISOString();
-    const sorDirs = sor.filter(s => s && s.RouteUID === routeUID);
-    if (!sorDirs.length) return null;
-
-    const list = [];
-    for (const dirObj of j.dirs) {
-      const tcStops = dirObj && Array.isArray(dirObj.stops) ? dirObj.stops : [];
-      if (!tcStops.length) continue;
-
-      // 官網 dir 0/1 對 TDX Direction 0/1 的 sor 行；若同方向對不到就用站名重疊數最多的那行
-      let bestSorDir = null;
-      const sameDirCands = sorDirs.filter(s => s.Direction === dirObj.dir);
-      if (sameDirCands.length > 0) {
-        let maxOverlap = -1;
-        for (const cand of sameDirCands) {
-          const candNames = new Set((cand.Stops || []).map(s => s.StopName && s.StopName.Zh_tw).filter(Boolean));
-          let overlap = 0;
-          for (const s of tcStops) {
-            if (s.name && candNames.has(s.name)) overlap++;
-          }
-          if (overlap > maxOverlap) {
-            maxOverlap = overlap;
-            bestSorDir = cand;
-          }
-        }
-        if (maxOverlap <= 0) bestSorDir = null;
-      }
-
-      if (!bestSorDir) {
-        let maxOverlap = -1;
-        for (const cand of sorDirs) {
-          const candNames = new Set((cand.Stops || []).map(s => s.StopName && s.StopName.Zh_tw).filter(Boolean));
-          let overlap = 0;
-          for (const s of tcStops) {
-            if (s.name && candNames.has(s.name)) overlap++;
-          }
-          if (overlap > maxOverlap) {
-            maxOverlap = overlap;
-            bestSorDir = cand;
-          }
-        }
-        if (maxOverlap <= 0) bestSorDir = null;
-      }
-
-      if (!bestSorDir) continue;
-
-      const candStops = bestSorDir.Stops || [];
-      const tdxDir = bestSorDir.Direction;
-
-      // 每站用站名比對，同名多站時取 StopSequence 與官網 seq 最接近者
-      for (const ts of tcStops) {
-        if (!ts.name) continue;
-        const matched = candStops.filter(s => (s.StopName && s.StopName.Zh_tw) === ts.name);
-        if (!matched.length) continue;
-
-        let pickedStop = matched[0];
-        if (matched.length > 1) {
-          let minDiff = Infinity;
-          for (const cs of matched) {
-            const diff = Math.abs((cs.StopSequence ?? 0) - (ts.seq ?? 0));
-            if (diff < minDiff) {
-              minDiff = diff;
-              pickedStop = cs;
-            }
-          }
-        }
-
-        if (!pickedStop || !pickedStop.StopUID) continue;
-
-        const item = {
-          RouteUID: routeUID,
-          StopUID: pickedStop.StopUID,
-          StopName: pickedStop.StopName || { Zh_tw: ts.name },
-          Direction: tdxDir,
-          ...(ts.EstimateTime != null ? { EstimateTime: ts.EstimateTime } : {}),
-          StopStatus: ts.StopStatus ?? 1,
-          ...(ts.PlateNumb ? { PlateNumb: ts.PlateNumb } : {}),
-          ...(ts.NextBusTime ? { NextBusTime: nbIso(ts.NextBusTime) } : {}),
-          SrcUpdateTime: upd
-        };
-        list.push(item);
-      }
-    }
-
-    if (!list.length) return null;
-    return { list, upd, src: "tcgo" };
-  } catch (e) {
-    return null;
-  }
-}
-// 2026-11-30：tcgoRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-function mapTnbusToTdx(j, routeUID, sor) {
-  if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
-  try {
-    const upd = j.upd || new Date().toISOString();
-    const sorDirs = sor.filter(s => s && s.RouteUID === routeUID);
-    if (!sorDirs.length) return null;
-
-    const normStop = s => String(s || "").replace(/臺/g, "台").replace(/\s+/g, "").replace(/（/g, "(").replace(/）/g, ")");
-
-    const list = [], near = [];
-    for (const dirObj of j.dirs) {
-      const tnStops = dirObj && Array.isArray(dirObj.stops) ? dirObj.stops : [];
-      if (!tnStops.length) continue;
-
-      // 官網 dir 0/1 對 TDX Direction 0/1 的 sor 行；若同方向對不到就用站名重疊數最多的那行
-      let bestSorDir = null;
-      const sameDirCands = sorDirs.filter(s => s.Direction === dirObj.dir);
-      if (sameDirCands.length > 0) {
-        let maxOverlap = -1;
-        for (const cand of sameDirCands) {
-          const candNames = new Set((cand.Stops || []).map(s => normStop(s.StopName && s.StopName.Zh_tw)).filter(Boolean));
-          let overlap = 0;
-          for (const s of tnStops) {
-            if (s.name && candNames.has(normStop(s.name))) overlap++;
-          }
-          if (overlap > maxOverlap) {
-            maxOverlap = overlap;
-            bestSorDir = cand;
-          }
-        }
-        if (maxOverlap <= 0) bestSorDir = null;
-      }
-
-      if (!bestSorDir) {
-        let maxOverlap = -1;
-        for (const cand of sorDirs) {
-          const candNames = new Set((cand.Stops || []).map(s => normStop(s.StopName && s.StopName.Zh_tw)).filter(Boolean));
-          let overlap = 0;
-          for (const s of tnStops) {
-            if (s.name && candNames.has(normStop(s.name))) overlap++;
-          }
-          if (overlap > maxOverlap) {
-            maxOverlap = overlap;
-            bestSorDir = cand;
-          }
-        }
-        if (maxOverlap <= 0) bestSorDir = null;
-      }
-
-      if (!bestSorDir) continue;
-
-      const candStops = bestSorDir.Stops || [];
-      const tdxDir = bestSorDir.Direction;
-
-      // 每站用站名比對（去空白、全半形括號統一），同名多站時取 StopSequence 與官網 seq 最接近者
-      for (const ts of tnStops) {
-        if (!ts.name) continue;
-        const normTsName = normStop(ts.name);
-        const matched = candStops.filter(s => normStop(s.StopName && s.StopName.Zh_tw) === normTsName);
-        if (!matched.length) continue;
-
-        let pickedStop = matched[0];
-        if (matched.length > 1) {
-          let minDiff = Infinity;
-          for (const cs of matched) {
-            const diff = Math.abs((cs.StopSequence ?? 0) - (ts.seq ?? 0));
-            if (diff < minDiff) {
-              minDiff = diff;
-              pickedStop = cs;
-            }
-          }
-        }
-
-        if (!pickedStop || !pickedStop.StopUID) continue;
-
-        const plate = ts.plate || ts.PlateNumb;
-        const item = {
-          RouteUID: routeUID,
-          StopUID: pickedStop.StopUID,
-          StopName: pickedStop.StopName || { Zh_tw: ts.name },
-          Direction: tdxDir,
-          ...(ts.EstimateTime != null ? { EstimateTime: ts.EstimateTime } : {}),
-          StopStatus: ts.StopStatus ?? 1,
-          ...(plate ? { PlateNumb: plate } : {}),
-          ...(ts.NextBusTime ? { NextBusTime: nbIso(ts.NextBusTime) } : {}),
-          SrcUpdateTime: upd
-        };
-        list.push(item);
-      }
-    }
-
-    if (!list.length) return null;
-    return { list, upd, src: "tnbus" };
-  } catch (e) {
-    return null;
-  }
-}
-// 2026-11-30：tnbusRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-function mapTwhToTdx(j, routeUID, sor) {
-  if (!j || j.empty || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
-  try {
-    const upd = j.upd || new Date().toISOString();
-    const sorDirs = sor.filter(s => s && s.RouteUID === routeUID);
-    if (!sorDirs.length) return null;
-
-    const normStop = s => String(s || "").replace(/臺/g, "台").replace(/\s+/g, "").replace(/（/g, "(").replace(/）/g, ")");
-
-    const list = [], near = [];
-    for (const dirObj of j.dirs) {
-      const twhStops = dirObj && Array.isArray(dirObj.stops) ? dirObj.stops : [];
-      if (!twhStops.length) continue;
-
-      let bestSorDir = null;
-      const sameDirCands = sorDirs.filter(s => s.Direction === dirObj.dir);
-      if (sameDirCands.length > 0) {
-        let maxOverlap = -1;
-        for (const cand of sameDirCands) {
-          const candNames = new Set((cand.Stops || []).map(s => normStop(s.StopName && s.StopName.Zh_tw)).filter(Boolean));
-          let overlap = 0;
-          for (const s of twhStops) {
-            if (s.name && candNames.has(normStop(s.name))) overlap++;
-          }
-          if (overlap > maxOverlap) {
-            maxOverlap = overlap;
-            bestSorDir = cand;
-          }
-        }
-        if (maxOverlap <= 0) bestSorDir = null;
-      }
-
-      if (!bestSorDir) {
-        let maxOverlap = -1;
-        for (const cand of sorDirs) {
-          const candNames = new Set((cand.Stops || []).map(s => normStop(s.StopName && s.StopName.Zh_tw)).filter(Boolean));
-          let overlap = 0;
-          for (const s of twhStops) {
-            if (s.name && candNames.has(normStop(s.name))) overlap++;
-          }
-          if (overlap > maxOverlap) {
-            maxOverlap = overlap;
-            bestSorDir = cand;
-          }
-        }
-        if (maxOverlap <= 0) bestSorDir = null;
-      }
-
-      if (!bestSorDir) continue;
-
-      const candStops = bestSorDir.Stops || [];
-      const tdxDir = bestSorDir.Direction;
-
-      for (const ts of twhStops) {
-        if (!ts.name && !ts.stopUID) continue;
-
-        let pickedStop = null;
-        if (ts.stopUID) {
-          pickedStop = candStops.find(s => s.StopUID === ts.stopUID);
-        }
-        if (!pickedStop && ts.name) {
-          const normTsName = normStop(ts.name);
-          const matched = candStops.filter(s => normStop(s.StopName && s.StopName.Zh_tw) === normTsName);
-          if (matched.length === 1) {
-            pickedStop = matched[0];
-          } else if (matched.length > 1) {
-            let minDiff = Infinity;
-            for (const cs of matched) {
-              const diff = Math.abs((cs.StopSequence ?? 0) - (ts.seq ?? 0));
-              if (diff < minDiff) {
-                minDiff = diff;
-                pickedStop = cs;
-              }
-            }
-          }
-        }
-
-        if (!pickedStop || !pickedStop.StopUID) continue;
-
-        const plate = ts.plate || ts.PlateNumb || ts.plateNumb || ts.busId || ts.carNo;
-        const item = {
-          RouteUID: routeUID,
-          StopUID: pickedStop.StopUID,
-          StopName: pickedStop.StopName || { Zh_tw: ts.name },
-          Direction: tdxDir,
-          ...(ts.EstimateTime != null ? { EstimateTime: ts.EstimateTime } : {}),
-          StopStatus: ts.StopStatus ?? 1,
-          ...(plate ? { PlateNumb: String(plate).trim() } : {}),
-          ...(ts.NextBusTime ? { NextBusTime: nbIso(ts.NextBusTime) } : {}),
-          SrcUpdateTime: upd
-        };
-        list.push(item);
-        if (plate) {
-          near.push({ RouteUID: routeUID, StopUID: pickedStop.StopUID, Direction: tdxDir, PlateNumb: String(plate).trim() });
-        }
-      }
-    }
-
-    if (!list.length) return null;
-    return { list, near, upd, src: "twh" };
-  } catch (e) {
-    return null;
-  }
-}
-// 2026-11-30：twhRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-// 金門官網：TDX StopUID = "KIN" + 官網路線 Id + "-" + SID，先用 StopUID 對；對不到再用站名＋站序對方向
-function mapKinbusToTdx(j, routeUID, sor) {
-  if (!j || !Array.isArray(j.dirs) || !Array.isArray(sor)) return null;
-  try {
-    const upd = j.upd || new Date().toISOString();
-    const sorDirs = sor.filter(s => s && s.RouteUID === routeUID);
-    if (!sorDirs.length) return null;
-
-    const normStop = s => String(s || "").replace(/\s+/g, "").replace(/（/g, "(").replace(/）/g, ")");
-    const rowDir = r => r.Direction === 1 ? 1 : 0;
-    const uidDir = new Map();
-    for (const r of sorDirs) for (const s of r.Stops || []) if (s.StopUID && !uidDir.has(s.StopUID)) uidDir.set(s.StopUID, rowDir(r));
-
-    const list = [];
-    for (const dirObj of j.dirs) {
-      const kStops = dirObj && Array.isArray(dirObj.stops) ? dirObj.stops : [];
-      if (!kStops.length) continue;
-
-      // 1. StopUID 命中最多的 TDX 方向
-      const hits = [0, 0];
-      for (const s of kStops) if (s.stopUID && uidDir.has(s.stopUID)) hits[uidDir.get(s.stopUID)]++;
-      let tdxDir = null;
-      if (hits[0] || hits[1]) tdxDir = hits[1] > hits[0] ? 1 : 0;
-
-      // 2. 站名＋站序：依官網站序在 TDX 該行的位置遞增次數最多者（來回同站名時分得出方向），同分取同 dir
-      if (tdxDir === null) {
-        let best = -1;
-        for (const cand of sorDirs) {
-          const names = (cand.Stops || []).slice().sort((a, b) => (a.StopSequence || 0) - (b.StopSequence || 0)).map(s => normStop(s.StopName && s.StopName.Zh_tw));
-          let score = 0, prev = -1;
-          for (const s of kStops) {
-            const pos = names.indexOf(normStop(s.name));
-            if (pos < 0) continue;
-            if (prev < 0 || pos > prev) score++;
-            prev = pos;
-          }
-          if (score > best || (score === best && rowDir(cand) === dirObj.dir)) {
-            if (score > 0) { best = score; tdxDir = rowDir(cand); }
-          }
-        }
-      }
-      if (tdxDir === null) continue;
-
-      const candStops = sorDirs.filter(r => rowDir(r) === tdxDir).flatMap(r => r.Stops || []);
-      for (const ks of kStops) {
-        let pickedStop = null;
-        if (ks.stopUID && uidDir.get(ks.stopUID) === tdxDir) pickedStop = { StopUID: ks.stopUID };
-        if (!pickedStop && ks.name) {
-          const nm = normStop(ks.name);
-          let minDiff = Infinity;
-          for (const cs of candStops) {
-            if (normStop(cs.StopName && cs.StopName.Zh_tw) !== nm) continue;
-            const diff = Math.abs((cs.StopSequence ?? 0) - (ks.seq ?? 0));
-            if (diff < minDiff) { minDiff = diff; pickedStop = cs; }
-          }
-        }
-        if (!pickedStop || !pickedStop.StopUID) continue;
-
-        const plate = ks.plate || ks.PlateNumb;
-        list.push({
-          RouteUID: routeUID,
-          StopUID: pickedStop.StopUID,
-          StopName: pickedStop.StopName || { Zh_tw: ks.name },
-          Direction: tdxDir,
-          ...(ks.EstimateTime != null ? { EstimateTime: ks.EstimateTime } : {}),
-          StopStatus: ks.StopStatus ?? 1,
-          ...(plate ? { PlateNumb: plate } : {}),
-          ...(ks.NextBusTime ? { NextBusTime: nbIso(ks.NextBusTime) } : {}),
-          SrcUpdateTime: upd
-        });
-      }
-    }
-
-    if (!list.length) return null;
-    return { list, upd, src: "kinbus" };
-  } catch (e) {
-    return null;
-  }
-}
-// 要查的官網路線 Id：站牌彈窗那幾站的 StopUID 前綴優先，再加每個方向最長那行站序的主要前綴（最多 4 個）
-function kinbusIds(routeUID, sor, stopUIDs) {
-  const idOf = uid => { const m = /^KIN(\d{1,8})-/.exec(uid || ""); return m ? m[1] : null; };
-  const out = [];
-  const add = id => { if (id && !out.includes(id)) out.push(id); };
-  for (const u of stopUIDs || []) add(idOf(u));
-  const rows = (sor || []).filter(r => r && r.RouteUID === routeUID);
-  for (const d of [0, 1]) {
-    const row = rows.filter(r => (r.Direction === 1 ? 1 : 0) === d).sort((a, b) => (b.Stops || []).length - (a.Stops || []).length)[0];
-    if (!row) continue;
-    const cnt = {};
-    for (const s of row.Stops || []) { const id = idOf(s.StopUID); if (id) cnt[id] = (cnt[id] || 0) + 1; }
-    add(Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0]);
-  }
-  return out.slice(0, 4);
-}
-// 2026-11-30：kinbusRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
-// 2026-11-30：taoRouteEta（官網即時）已移除，只讀 OTP 與自建 JSON
 async function routeEtas(b) {   // 規劃結果用：同 TDX 路線預估到站的格式；2026-11-30：只用自建即時，不再問官網
   const jl = await jisuRouteEta(b.routeUID);
   return jl ? jl.list : [];
 }
 
-const NEAR_OFFICIAL_MAX = 8;
 const NEAR_OFFICIAL_TTL = 30000;
 const nearOfficialCache = new Map();
 
@@ -1411,7 +865,6 @@ async function refreshNwtRoutes(routes, opt = {}) {
   }
 
   const now = Date.now();
-  const isAuto = !!opt.auto || AUTO > 0;
   const isFresh = !!opt.fresh;
 
   // v2.60.30：站牌即時先查自建 /live/stops，未命中才由 StopDyna 與路線官方來源補齊
@@ -1489,23 +942,6 @@ async function refreshNwtRoutes(routes, opt = {}) {
       }
     }));
   }
-}
-
-async function fillOfficialEta(rows, opt = {}) {
-  if (!rows || !Array.isArray(rows) || !rows.length) return rows;
-  const noLiveRows = rows.filter(r => r && r.src !== "jisu-live" && (r.noLive || (r.EstimateTime == null && r.sec == null)) && uidOf(r));   // v2.60.24：自建已給狀態（末班、未營運等）的列不再逐條查官方
-  if (!noLiveRows.length) return rows;
-  await refreshNwtRoutes(noLiveRows, {
-    max: NEAR_OFFICIAL_MAX,
-    near: true,
-    auto: opt.auto,
-    fresh: opt.fresh,
-    lat: opt.lat,
-    lon: opt.lon,
-    nearSt: opt.nearSt,
-    stopDist: opt.stopDist
-  });
-  return rows;
 }
 
 // ---------- 工具 ----------
@@ -1685,9 +1121,6 @@ function headsFromList(list, routeUID, dirNum, stopUID, lat, lon) {
   }
 
   return { head, destHead };
-}
-function headFromList(list, routeUID, dirNum, stopUID, lat, lon) {
-  return headsFromList(list, routeUID, dirNum, stopUID, lat, lon).head;
 }
 if (typeof window !== "undefined") {
   window.headsFromList = headsFromList;
@@ -2209,15 +1642,6 @@ const destOf = (uid, dirNum, map) => {
   return r ? (dirNum === 1 ? r.dep : r.dest) || null : null;
 };
 
-// ---------- 省額度：短期記憶、永久的站牌／站點／站序快取 ----------
-// memoTdx：同一網址在 ms 毫秒內重用上次結果（YouBike 車位90秒、高鐵座位60秒）
-const memoMap = new Map();
-async function memoTdx(profile, url, ms) {
-  const h = memoMap.get(url); if (h && Date.now() - h.t < ms) return h.v;
-  const v = await tdx(profile, url); memoMap.set(url, { t: Date.now(), v });
-  if (memoMap.size > 60) memoMap.delete(memoMap.keys().next().value);
-  return v;
-}
 // ---------- 大型快取：IndexedDB（v2.12.4起；不設筆數上限，只有空間真的滿了才刪最久沒用的） ----------
 // kv：geo|格子、sor|路線、place|縣市、busidx；meta：每筆的最近使用時間 u 與大約大小 n（淘汰時只讀 meta，不讀大資料）
 // 小東西（設定、收藏、登入、Worker 網址）仍在 localStorage
@@ -2318,7 +1742,6 @@ const IDB = (() => {
 })();
 IDB.open();
 if (typeof window !== "undefined") window.IDB = IDB;
-const stopPack = s => [s.StopUID || "", (s.StopName && s.StopName.Zh_tw) || "", s.StopPosition ? s.StopPosition.PositionLat : null, s.StopPosition ? s.StopPosition.PositionLon : null, s.StationID || "", s.Bearing || ""];
 const stopUnpack = a => ({ StopUID: a[0] || null, StopName: { Zh_tw: a[1] }, StopPosition: a[2] == null ? null : { PositionLat: a[2], PositionLon: a[3] }, StationID: a[4] || null, Bearing: a[5] || null });
 const bikePack = s => [s.StationUID, (s.StationName && s.StationName.Zh_tw) || "", (s.StationAddress && s.StationAddress.Zh_tw) || "", s.BikesCapacity ?? null, s.ServiceType ?? null, s.StationPosition ? s.StationPosition.PositionLat : null, s.StationPosition ? s.StationPosition.PositionLon : null];
 const bikeUnpack = a => ({ StationUID: a[0], StationName: { Zh_tw: a[1] }, StationAddress: { Zh_tw: a[2] || null }, BikesCapacity: a[3], ServiceType: a[4], StationPosition: a[5] == null ? null : { PositionLat: a[5], PositionLon: a[6] } });
@@ -2330,7 +1753,6 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
   // v2.26.0：only＝'bus'／'bike'／'rail' 只更新那一部分（公車、YouBike、軌道分頁的下拉更新），其他部分不呼叫
   const doBus = !only || only === "bus", doBike = !only || only === "bike", doRail = !only || only === "rail";
   const SKIP = Promise.reject(new Error("skip")); SKIP.catch(() => {});
-  if (!only || only !== "rail") odWarm(only === "bike" ? "ybTPE,ybNWT" : only === "bus" ? (fresh ? "eta" : "eta,nwt") : (fresh ? "eta,ybTPE,ybNWT" : null));   // v2.36.3：定位的同時請 Worker 先抓開放資料
   const loc = await locate(fresh);
   // 查詢座標取到小數第3位（約100公尺格子），半徑多加100公尺補足，之後再用實際位置過濾 → 同一格的請求可共用快取
   const lat = loc.latitude.toFixed(3), lon = loc.longitude.toFixed(3);
@@ -2459,7 +1881,7 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
       return am;
     };
     let feed = null;
-    try { feed = await youbikeFeed(fresh); if (cloudOK) ybMaybePush(list, ybFeedSnap && ybFeedSnap.list, +lat, +lon, qBike); } catch (e) {}
+    try { feed = await youbikeFeed(fresh); } catch (e) {}
     let live = withYoubikeFeed(list, feed || {});
     // 官網沒有該雙北站、或官網失敗時，才以市府資料補缺；其他縣市附近清單原本沒有 TDX 即時查詢。
     const northMiss = list.filter(s => isOdBike(s.StationUID) && (!feed || !feed[s.StationUID])).map(s => s.StationUID);
@@ -2920,18 +2342,10 @@ function odBikeLive(a, src = null) {
     status: typeof a.ServiceStatus === "number" ? a.ServiceStatus : null, update: a.SrcUpdateTime || null, src };
 }
 // ---------- 路線頁：沿途站牌 + 預估 + 公車位置 ----------
-const sorPack = l => l.map(r => ({ RouteUID: r.RouteUID, Direction: r.Direction, Stops: (r.Stops || []).map(x => ({ StopUID: x.StopUID, StopName: { Zh_tw: x.StopName && x.StopName.Zh_tw }, StopSequence: x.StopSequence, ...(x.StopPosition && x.StopPosition.PositionLat ? { P: [+x.StopPosition.PositionLat.toFixed(5), +x.StopPosition.PositionLon.toFixed(5)] } : {}) })) }));
 // 路線頁只走官網。讀不到、沒車、沒站序、對不上站名，都不改打 TDX。
 function pageLive(live, j) {
   const ui = live === "ok" ? "ok" : live === "empty" ? "empty" : live === "fail" ? "fail" : "none";
   return { list: (j && j.list) || [], near: Array.isArray(j && j.near) ? j.near : [], live: ui, src: (j && j.src) || null };
-}
-function pageAfter(path, j) {
-  if (j && Array.isArray(j.list) && j.list.length) return { ...j, live: "ok" };
-  const h = odMemo.get(path);
-  if (!h) return pageLive("fail");
-  if (h.v && h.v.empty) return pageLive("empty");
-  return pageLive("none");
 }
 async function routePageLive(routeUID, route, dirNum, sor, fresh = false) {   // 2026-11-30：全部縣市只用自建 /live/route；沒有就由呼叫端補雲端時刻表，不再問各縣市官網
   const ttl = fresh ? 0 : 15000;
@@ -3109,7 +2523,6 @@ const zh = o => (o && typeof o === "object") ? (o.Zh_tw ?? null) : (typeof o ===
 const hm = s => (typeof s === "string" && /^\d{2}:\d{2}/.test(s)) ? s.slice(0, 5) : null;
 const toMin = s => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
 const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
-const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const shortType = s => (s || "").replace(/\(.*?\)|（.*?）/g, "").trim();
 // 北捷支線（v2.27.3）：臺北捷運路線資料 LineID R-3 新北投支線、G-3 小碧潭支線（IsBranch=1，LineGroup R／G），路線圖另用淺粉紅／淺綠色。
 // TDX 時刻表與即時都把支線算在 R／G；這裡改成 app 內的 RA／GA 當獨立路線顯示、分組；查站序等 TDX 資料時再換回 R／G（BR_BASE）
@@ -3196,12 +2609,6 @@ function mapExits(list, op) {
   return out;
 }
 
-const SEAT = { Available: "ok", Limited: "few", Full: "full" };
-
-const TRA_ALL_LIVE = `${RAIL_BASE}/v3/Rail/TRA/TrainLiveBoard?%24format=JSON`;
-const traAllLive = () => memoTdx("rail", TRA_ALL_LIVE, 60000);
-// v2.24.0：車站頁不再抓全台列車動態（只有點進某一班車才抓）；60 秒內抓過就順便拿來補誤點
-const traAllPeek = () => { const h = memoMap.get(TRA_ALL_LIVE); return h && Date.now() - h.t < 60000 ? h.v : null; };
 // 台鐵官網即時誤點（經 Worker /tra，每站快取 30 秒）；逾時或失敗回傳 null（改走 TDX）
 async function traOfficial(st) {
   const proxy = getProxy(); if (!proxy) return null;
@@ -3230,8 +2637,7 @@ function traProcessRows(rows, delay, now = nowMin()) {
 }
 
 function traOfficialBoard(official, storedRows) {
-  const delay = {}, peek = traAllPeek(); // 官網未列誤點時，若有 60 秒內已抓的 TDX 全台動態就補上
-  if (Array.isArray(peek)) for (const t of peek) if (t.TrainNo != null && typeof t.DelayTime === "number") delay[String(t.TrainNo)] = t.DelayTime;
+  const delay = {};
   for (const t of official.trains) if (t.no != null && typeof t.delay === "number") delay[String(t.no)] = t.delay;
   let rows = (storedRows && storedRows.length) ? storedRows : official.trains.map(t => ({
     no: String(t.no),
@@ -3246,35 +2652,17 @@ function traOfficialBoard(official, storedRows) {
 
 async function traTdxLive(get, id, storedRows) {
   const filter = encodeURIComponent(`StationID eq '${id}'`);
-  // 本站 StationLiveBoard ＋ 全台列車動態（Worker 共用快取60秒），讓已發車的每一班都有誤點
-  const [tt, slive, tlive] = await Promise.allSettled([
-    Promise.resolve([]),
-    get("rail", `${RAIL_BASE}/v3/Rail/TRA/StationLiveBoard?%24filter=${filter}&%24format=JSON`),
-    traAllPeek() || Promise.reject(new Error("skip")),
+  const [slive] = await Promise.allSettled([
+    get("rail", `${RAIL_BASE}/v3/Rail/TRA/StationLiveBoard?%24filter=${filter}&%24format=JSON`),   // 本站 StationLiveBoard
   ]);
-  if (tlive.status === "fulfilled") railHeal("TRA", tlive.value.map(t => t.StationID));
-  const delay = {};
-  for (const r of [tlive, slive]) {          // 本站資料較新，後寫覆蓋
-    if (r.status !== "fulfilled") continue;
-    for (const t of r.value) if (t.TrainNo != null && typeof t.DelayTime === "number") delay[String(t.TrainNo)] = t.DelayTime;
-  }
-  const live = slive.status === "fulfilled" || tlive.status === "fulfilled";
-  let rows = [];
+  const live = slive.status === "fulfilled", delay = {};
+  if (live) for (const t of slive.value) if (t.TrainNo != null && typeof t.DelayTime === "number") delay[String(t.TrainNo)] = t.DelayTime;
+  let rows;
   if (storedRows && storedRows.length) rows = storedRows;
-  else if (tt.status === "fulfilled" && tt.value.length) {
-    for (const s of tt.value) {
-      const list = s.TimeTables || s.Timetables || s.StopTimes;
-      if (s.DailyTrainInfo) {                       // v2格式
-        const i = s.DailyTrainInfo, p = (s.StopTimes || [])[0] || {};
-        rows.push({ no: String(i.TrainNo), type: shortType(zh(i.TrainTypeName)), dest: zh(i.EndingStationName), dir: i.Direction ?? s.Direction, time: hm(p.DepartureTime || p.ArrivalTime) });
-      } else if (Array.isArray(list)) {             // v3格式（每個方向一包）
-        for (const t of list) rows.push({ no: String(t.TrainNo), type: shortType(zh(t.TrainTypeName)), dest: zh(t.DestinationStationName) || zh(t.EndingStationName), dir: t.Direction ?? s.Direction, time: hm(t.DepartureTime || t.ArrivalTime) });
-      }
-    }
-  } else if (slive.status === "fulfilled") {        // 時刻表失敗時，至少顯示即將進站的車
+  else if (live) {        // 時刻表失敗時，至少顯示即將進站的車
     rows = slive.value.map(t => ({ no: String(t.TrainNo), type: shortType(zh(t.TrainTypeName)), dest: zh(t.EndingStationName), dir: t.Direction, time: hm(t.ScheduleDepartureTime || t.ScheduleArrivalTime || t.ScheduledDepartureTime || t.ScheduledArrivalTime) }));
   } else {
-    throw (isRate(tt.reason) ? tt.reason : tt.reason || new Error("台鐵時刻表讀取失敗"));
+    throw new Error("台鐵時刻表讀取失敗");
   }
   rows = traProcessRows(rows, delay);
   return { kind: "tra", live, trains: rows, groups: groupTrains("tra", rows), note: live ? null : "誤點資訊暫時讀不到，只顯示時刻表時間" };
@@ -3796,8 +3184,6 @@ async function ttDow(op, day) {
   if (t && t.trains) return t;
   return ttLoad(op).catch(() => null);
 }
-const dowSplit = out => DOW.map((d, i) => { const ix = (i + 6) % 7;   // 旗標順序是 一…日
-  return [d, { ...out, dow: d, trains: out.trains.filter(t => (t[5] || "")[ix] === "1") }]; });
 // ---------- v2.49.9 試行：自有資料公車直達（busdirect.js） ----------
 // 只用雲端既有資料：公車時刻表分片（/bus/sch/meta＋/bus/sch/shard，只讀 KV）＋雲端站牌座標（/od/citystops，只讀 KV 站序／站牌）。
 // 不呼叫 TDX MaaS／Google，不觸發站序重建；雲端沒有就回「未涵蓋」，不退回外部引擎。
@@ -4287,7 +3673,6 @@ async function busDirectPlan({ o, d, when, time, opts, signal }) {
     opts: { ...P, holidays },
     s2s: s2sDocs,
     sor: sorMap,
-    cand: candidates,
     walkTable: wt,
     live: useLive ? liveMap : null,
     nowMs,
@@ -4448,7 +3833,6 @@ async function s2sBatchRun({ shouldPause, onTick } = {}) {
   } finally { s2sbLive = false; try { const l = JSON.parse(localStorage.getItem(S2SB_LOCK)); if (l && l.id === s2sbTabId) localStorage.removeItem(S2SB_LOCK); } catch (x) {} }
 }
 // ---------- JT-20261108-03：站間時間「雲端唯讀」資料層入口（規劃用；只讀雲端，不打 TDX；來源有效期只供參考，不拒讀）----------
-const s2sMem = new Map();
 
 // v2.60.39：同一縣市同時只打一次 /bus/s2s/meta（規劃時多條路線平行查會撞在一起），結果 30 秒內共用
 const s2sMetaJobs = new Map();
@@ -4595,41 +3979,6 @@ async function s2sDocGet1({ c, route }, retry) {
   return { doc, ver: doc.ver || (e && e.ver) || null, partId: e.p || null, bytes: e.n || gzBytes.byteLength, netBytes, fromNet };
 }
 
-async function s2sRouteGet(o) {
-  // Opus：解壓後 doc.ver 要等於清單的 ver（上傳時的 sha256 前 16 碼）；不符就丟掉本機那份、重抓一次
-  try { return await s2sRouteGet1(o, false); }
-  catch (e) { if (e && e.s2sBad) return s2sRouteGet1(o, true); throw e; }
-}
-async function s2sRouteGet1({ c, route }, retry) {
-  const k = c + "|" + route;
-  if (s2sMem.has(k)) return s2sMem.get(k);
-
-  const res = await s2sDocGet1({ c, route }, retry);
-  if (!res || !res.doc) return null;
-  const { doc } = res;
-
-  const segs = [];
-  for (const x of doc.d || []) {
-    for (const t of x.TravelTimes || []) {
-      if (t && t.FromStopID != null && typeof t.RunTime === "number") {
-        segs.push({
-          sub: x.SubRouteUID,
-          dir: x.Direction,
-          seq: t.Sequence,
-          from: t.FromStopID,
-          to: t.ToStopID,
-          sec: t.RunTime,
-          start: t.StartTime,
-          end: t.EndTime,
-          tag: t.ServiceTag
-        });
-      }
-    }
-  }
-  const out = { c, route, ver: doc.ver, srcEff: doc.eff || null, srcExp: doc.exp || null, segs, doc };
-  s2sMem.set(k, out);
-  return out;
-}
 // ---------- JT-20261108-04：站間時間「本機暫存（先下載到本機、再上傳雲端）」----------
 // 1. 本機存放：IndexedDB「jisu-s2s-local」，綁定管理者 session，每條路線一筆：
 //    { c, route, kind:"ok"|"empty"|"reject", fetchedAt, httpStatus, ver, routeUIDs:[…], segs, err, raw:<原始陣列>, up:"pending"|"done"|"skip"|"none"|"reject", upAt, upMsg }
@@ -4764,7 +4113,6 @@ async function s2slCounts(c = "Taipei") {
 }
 
 // 2. 下載批次（只打 /bus/s2s/fetch，下載開放 22 縣市＋公路客運，串行 12 秒）
-const S2SL_CITIES = ["Taipei", "NewTaipei"];
 const S2SL_DL_CITIES = [
   "Taipei", "NewTaipei", "Keelung", "Taoyuan",
   "Hsinchu", "HsinchuCounty", "MiaoliCounty", "Taichung",
@@ -4784,7 +4132,6 @@ const S2SL_CITY_ZH = {
   InterCity: "公路客運"
 };
 const s2slUpCityOk = c => { if (!S2SL_DL_CITIES.includes(c)) throw new Error("這個縣市不在上傳清單"); };
-const s2slCityOk = s2slUpCityOk;
 const s2slDlCityOk = c => { if (!S2SL_DL_CITIES.includes(c)) throw new Error("這個縣市不在下載清單"); };
 function s2sRouteOk(name) {
   if (typeof name !== "string") return false;
@@ -6049,7 +5396,7 @@ async function rail7Run(op, pass, get, src7, gen, o = {}) {
 //   以前用台北日期計算，00:00–08:00 跑的檢查會和前一天下午共用同一份 20 次 → 429。額度與「今天跑過沒」都改用 UTC 日（guestDay）。
 //   TDX 對訪客只有每日上限（標頭只有 X-RateLimit-Limit-Day），沒有每秒限制；仍然每次請求間隔 3 秒，遇到 429 等 45 秒重試一次，再 429 才停。
 // v2.43.0：改成數「成功」的次數（2xx），成功 20 次才停；失敗的請求不算進上限（401／429 仍然立刻停）
-const GUEST_MAX = 20, GUEST_DAY = 20, GUEST_GAP = 3000, GUEST_BACKOFF = 45000;
+const GUEST_MAX = 20, GUEST_GAP = 3000, GUEST_BACKOFF = 45000;
 const guestDay = (ms = Date.now()) => new Date(ms).toISOString().slice(0, 10);   // TDX 訪客額度的日子（UTC）
 const untilVisible = () => (typeof document === "undefined" || !document.hidden) ? Promise.resolve() : new Promise(res => {   // App 在背景時先暫停，回到前景再繼續
   const f = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", f); res(); } }; document.addEventListener("visibilitychange", f); });
@@ -6396,7 +5743,7 @@ const hhmm4 = x => x ? x.slice(0, 2) + ":" + x.slice(2) : null;
 async function ttTrainRows(op, id, info) {
   const day = svcDate(0), D = await railDayTt(op, day);
   if (!D || !D.tt || !D.tt.trains) return null;
-  const tt = D.tt, hasHol = ttHasHol(tt), ix = info.hol ? 7 : SD_KEYS.indexOf(info.key), sunIx = 6;
+  const tt = D.tt, hasHol = ttHasHol(tt), ix = info.hol ? 7 : SD_KEYS.indexOf(info.key);
   if (!D.daily && info.hol && !hasHol) return null;
   const today = isoDay(day).replace(/-/g, "");
   const rows = [];
@@ -6591,7 +5938,6 @@ function bfs(adj, a, b) {
   if (!(b in prev)) return null;
   const out = []; for (let x = b; x != null; x = prev[x]) out.unshift(x); return out;
 }
-const liveCache = {};
 async function lineView(get, p) {
   let lines = await stationOfLine(get, p.op);
   const ids = (p.ids || []).map(String);
@@ -6618,28 +5964,9 @@ async function lineView(get, p) {
       for (const t of terms) { const pa = bfs(adj, t, target); if (pa && pa.includes(cur) && pa.length > order.length) order = pa; }
     }
   }
-  // 即時：TRTC/環狀線只有本站（看板已有）；其他系統一次抓整個系統的 LiveBoard，算每站最近一班
-  const eta = {};
-  if (!p.noLive && p.op !== "TRTC" && p.op !== "NTMC" && p.op !== "TMRT") {
-    try {
-      const k = p.op; let rows = liveCache[k] && Date.now() - liveCache[k].t < 20000 ? liveCache[k].rows : null;
-      if (!rows) { rows = await get("rail", `${RAIL_BASE}/v2/Rail/Metro/LiveBoard/${p.op}?%24format=JSON`); liveCache[k] = { t: Date.now(), rows }; railHeal(p.op, rows.flatMap(r => [r.StationID, r.DestinationStationID])); }
-      const isSec = rows.some(r => r.EstimateTime > 120), want = new Set(dests);
-      for (const r of rows) {
-        if (typeof r.EstimateTime !== "number") continue;
-        if (p.op === "KLRT") { const v = (/(順行|逆行)/.exec(zh(r.TripHeadSign) || "") || [])[1]; if (p.via && v && v !== p.via) continue; }
-        else if (want.size && !want.has(canon(r.DestinationStationID, L.line))) continue;
-        const m = isSec ? Math.floor(r.EstimateTime / 60) : r.EstimateTime, id = r.StationID;
-        if (eta[id] == null || m < eta[id]) eta[id] = m;
-      }
-    } catch (e) { if (isRate(e)) throw e; }
-  }
-  { const v = Object.values(eta); if (v.length > 4 && v.filter(x => x === 0).length > v.length / 2) for (const k in eta) delete eta[k]; }   // 收班後看板全是0：不顯示
-  const liveAll = Object.keys(eta).length > 0;
-  if (p.curEta != null && cur && eta[cur] == null) eta[cur] = p.curEta;
   const ci = order.indexOf(cur);
-  return { op: p.op, line: L.line, label: p.label || null, live: liveAll,
-    stops: order.map((id, i) => ({ id, name: nameOf[id] || id, here: id === cur, past: ci >= 0 && i < ci, eta: eta[id] ?? null })) };
+  return { op: p.op, line: L.line,
+    stops: order.map((id, i) => ({ id, name: nameOf[id] || id, here: id === cur, past: ci >= 0 && i < ci })) };
 }
 const S2S_KEY = "jisu_s2s";
 async function s2sEdges(get, op) {
@@ -6672,12 +5999,12 @@ async function tripOfficial(p) {
     if (best && best.d === 0) break;
   }
   if (!best) return null;
-  const times = {}, seq = []; let first = null;
-  for (const part of best.tr[1].split(" ")) { const est = part[0] === "~", [si, hh] = (est ? part.slice(1) : part).split("."); const id = best.g.st[si]; if (!first) first = id; times[id] = { time: hh.slice(0, 2) + ":" + hh.slice(2), est }; seq.push(id); }
-  return { times, seq, first, sure: !!best.tr[2], dest: best.g.dn };
+  const times = {}, seq = [];
+  for (const part of best.tr[1].split(" ")) { const est = part[0] === "~", [si, hh] = (est ? part.slice(1) : part).split("."); const id = best.g.st[si]; times[id] = { time: hh.slice(0, 2) + ":" + hh.slice(2), est }; seq.push(id); }
+  return { times, seq, sure: !!best.tr[2], dest: best.g.dn };
 }
 async function tripView(get, p) {
-  const lv = await lineView(get, { ...p, noLive: true });
+  const lv = await lineView(get, p);
   const E = await s2sEdges(get, p.op);
   const st = lv.stops, ci = Math.max(0, st.findIndex(x => x.here));
   const T = new Array(st.length); T[ci] = p.t + (p.delay || 0);
@@ -6697,22 +6024,11 @@ async function tripView(get, p) {
     const stops = off.seq.map(id => ({ id, name: nm[id] || id, here: here.has(id), time: off.times[id].time, est: off.times[id].est }));
     return { ...base, official: true, dest: off.dest, nEst: stops.filter(x => x.est).length, stops };
   }
-  if (off && off.sure) {
-    const fi = st.findIndex(x => x.id === off.first);
-    let nEst = 0;
-    const stops = st.map((x, i) => {
-      const o = off.times[x.id];
-      if (o) { if (o.est) nEst++; return { ...x, time: o.time, est: o.est }; }
-      if (fi >= 0 && i < fi) return { ...x, time: "", before: true };
-      nEst++; return { ...x, time: clock(T[i]), est: true };
-    });
-    return { ...base, official: true, dest: off.dest, nEst, stops };
-  }
   return { ...base, stops: st.map((x, i) => ({ ...x, time: clock(T[i]) })) };
 }
 async function trainView(get, p) {
   const no = String(p.no), here = new Set((p.ids || []).map(String));
-  let stops = [], info = {}, delay = null, pos = null, suspended = false;
+  let stops = [], info = {}, delay = null, suspended = false;
   // v2.60.28（第 5 條）：單一車次停靠站與時刻只用雲端時刻表 JSON（/tt/day 或 /live/tra/timetable）與 OTP，絕不打台鐵官網或 TrainLiveBoard
   const op = p.kind === "tra" ? "TRA" : "THSR";
   const day = p.date ? dateOfIso(p.date) : svcDate(0), isToday = isoDay(day) === isoDay(svcDate(0));
@@ -6761,7 +6077,7 @@ async function trainView(get, p) {
   }
   // v2.60.28（第 5 條，2026-11-28 App Keeper 轉使用者）：沒有列車沿線座標，就不推算、不顯示列車位置（含時間軸與地圖上的「已過站」），也不改打官網
   const ci = stops.findIndex(s => here.has(String(s.id)));
-  return { kind: p.kind, no, ...info, delay, pos, suspended, date: isoDay(day), today: isToday, stops: stops.map((s, i) => ({ ...s, here: i === ci, at: false, past: false })) };
+  return { kind: p.kind, no, ...info, delay, suspended, date: isoDay(day), today: isToday, stops: stops.map((s, i) => ({ ...s, here: i === ci, at: false, past: false })) };
 }
 
 // ---------- 台中捷運：TDX 沒有即時與站別時刻表，用班距＋首末班推估 ----------
@@ -6774,9 +6090,8 @@ async function loadTmrt(get) {
 const DAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 async function tmrtBoard(get, st) {
   const { freq, fl } = await loadTmrt(get);
-  const d = new Date();
-  let now = nowMin(), day = d.getDay();
-  if (now < 180) { now += 1440; day = (day + 6) % 7; }             // 凌晨仍算前一個營運日
+  let now = nowMin();
+  if (now < 180) now += 1440;             // 凌晨仍算前一個營運日
   const di = await dayInfo(svcDate(0));
   const dayKey = di.hol ? (freq.some(f => f.ServiceDay && f.ServiceDay.NationalHolidays) ? "NationalHolidays" : "Sunday") : di.key;
   const plan = freq.find(f => f.ServiceDay && f.ServiceDay[dayKey]) || freq[0];
@@ -6804,8 +6119,8 @@ async function tmrtBoard(get, st) {
   for (const r of recs) {
     const dest = zh(r.DestinationStationName) || "?", first = toMin(r.FirstTrainTime);
     let last = toMin(r.LastTrainTime); if (last < 180) last += 1440;
-    const base = closed ? first : first, from = closed ? -1 : now;
-    for (let t = base; t <= last; t += hwAt(t)) if (t >= from) tt.push({ time: clock(t), t, eta: t >= now ? t - now : t + 1440 - now, dest, destId: r.DestinationStationID || null, dir: r.Direction ?? null, line: r.LineID || "G", est: true });
+    const from = closed ? -1 : now;
+    for (let t = first; t <= last; t += hwAt(t)) if (t >= from) tt.push({ time: clock(t), t, eta: t >= now ? t - now : t + 1440 - now, dest, destId: r.DestinationStationID || null, dir: r.Direction ?? null, line: r.LineID || "G", est: true });
     if (!tt.some(x => x.dest === dest && x.t === last) && last >= from) tt.push({ time: clock(last), t: last, eta: last >= now ? last - now : last + 1440 - now, dest, destId: r.DestinationStationID || null, dir: r.Direction ?? null, line: r.LineID || "G", est: true, lastTrain: true });
   }
   tt.sort((a, b) => a.t - b.t);
@@ -7562,7 +6877,6 @@ function rpDepAt(b, ready, live, many) {
   return null;
 }
 const RP_WSPD = 75;   // 步行速度（公尺／分）：和 Google 步行段相近（約 60～74）
-const rpStreet = d => Math.ceil(d * 1.3 / RP_WSPD);
 // 實際步行距離走 Worker /walk（不再由手機直連公開路線伺服器）。同一組起訖存 IndexedDB 7 天。沒登入或失敗就交給直線估算。
 const WALK_TTL = 7 * 864e5;
 const rpLL = (lat, lon) => (+lat).toFixed(4) + "," + (+lon).toFixed(4);
@@ -7575,32 +6889,6 @@ async function walkCacheGet(k) {
 function ybLegGet(k) { return IDB.get("wy|" + k).then(v => v && Number.isFinite(v.t) && Date.now() - v.t < WALK_TTL && v.r && v.r.ok ? v.r : null).catch(() => null); }
 function ybLegSet(k, r) { IDB.set("wy|" + k, { t: Date.now(), r: { ok: true, durations: r.durations, distances: r.distances } }).catch(() => {}); }
 function walkCacheSet(k, m, s) { return IDB.set("wk|" + k, { t: Date.now(), m, ...(Number.isFinite(s) ? { s } : {}) }).catch(() => {}); }
-// p：起點 {lat,lon}；pts：[[lat,lon]] → Map(「lat,lon」→ 公尺）
-async function rpWalkMap(p, pts) {
-  const W = new Map(), need = [], seen = new Set(), src = rpLL(p.lat, p.lon);
-  for (const q of pts) {
-    if (!q || q[0] == null || q[1] == null) continue;
-    const k = rpLL(q[0], q[1]); if (seen.has(k)) continue; seen.add(k);
-    const v = await walkCacheGet(src + ">" + k);
-    if (v) W.set(k, v.m); else need.push([k, q]);
-  }
-  if (!need.length || !getSession()) return W;
-  const r4 = n => Number(n).toFixed(4);
-  for (let s = 0; s < need.length; s += 24) {
-    const part = need.slice(s, s + 24);
-    const P = [[+p.lat, +p.lon], ...part.map(x => [+x[1][0], +x[1][1]])];
-    const q = `/walk?mode=foot&q=table&pts=${P.map(([a, b]) => r4(a) + "," + r4(b)).join(";")}&src=0&dst=${part.map((_, i) => i + 1).join(",")}`;
-    const res = await walkGet(q, 9000).catch(() => null);
-    if (!res || !res.ok || !res.distances || !res.distances[0]) continue;   // v2.51.4：這批失敗，其餘批次照查
-    part.forEach(([k], n) => {
-      const d = res.distances[0][n];
-      if (typeof d !== "number" || !Number.isFinite(d)) return;
-      const v = Math.round(d);
-      W.set(k, v); walkCacheSet(src + ">" + k, v);
-    });
-  }
-  return W;
-}
 // v2.51.4：起點附近、終點附近的點，加上起點→終點（只步行），合成一次 table 查詢（超過 25 點才分批，佇列間隔 ≥1.1 秒）
 function walkOdGet(k) { return IDB.get("wo|" + k).then(v => v && Number.isFinite(v.t) && Date.now() - v.t < WALK_TTL && Number.isFinite(v.m) && Number.isFinite(v.s) ? v : null).catch(() => null); }
 function walkOdSet(k, v) { IDB.set("wo|" + k, { t: Date.now(), m: v.m, s: v.s }).catch(() => {}); }
@@ -7631,7 +6919,6 @@ async function rpWalkBoth(o, d, oPts, dPts, wantOD) {
 }
 // ===== 三鶯線（新北捷運 LB）站點清單與常數 =====
 const LB_NEAR_DIST_M = 1500; // 判斷起訖點是否在任一 LB 站 1.5 公里內
-let lbStationsCache = null;
 // 備援常數表（出處：新北捷運 NTMC 官方車站資料與 TDX StationPosition /static/rail/stations）
 const LB_STATIONS_FALLBACK = [
   { id: "LB01", name: "頂埔", lat: 24.959722, lon: 121.419444 },
@@ -7648,22 +6935,10 @@ const LB_STATIONS_FALLBACK = [
   { id: "LB12", name: "鶯桃福德", lat: 24.966833, lon: 121.329972 }
 ];
 
-async function getLbStations() {
-  if (lbStationsCache && lbStationsCache.length) return lbStationsCache;
-  try {
-    const all = await loadRailStations();
-    if (all && all.length) {
-      const lbs = all.filter(s => s && ((s.id && /^LB\d/i.test(s.id)) || (s.ids && s.ids.some(x => /^LB\d/i.test(x)))));
-      if (lbs.length) return (lbStationsCache = lbs);
-    }
-  } catch (e) {}
-  return (lbStationsCache = LB_STATIONS_FALLBACK);
-}
-
 function rpLbNear(p, r = LB_NEAR_DIST_M) {
   if (!p || p.lat == null || p.lon == null) return [];
   const out = [];
-  const stns = lbStationsCache || LB_STATIONS_FALLBACK;
+  const stns = LB_STATIONS_FALLBACK;
   for (const s of stns) {
     if (s.lat != null && s.lon != null) {
       const d = haversine(p.lat, p.lon, s.lat, s.lon);
@@ -7673,137 +6948,10 @@ function rpLbNear(p, r = LB_NEAR_DIST_M) {
   return out;
 }
 
-async function isLbNearCoord(o, d) {
-  if (!o || !d || o.lat == null || d.lat == null) return false;
-  const stns = await getLbStations();
-  return stns.some(s => (s.lat != null && s.lon != null) &&
-    (haversine(o.lat, o.lon, s.lat, s.lon) <= LB_NEAR_DIST_M ||
-     haversine(d.lat, d.lon, s.lat, s.lon) <= LB_NEAR_DIST_M));
-}
-
-function hasLbLeg(r) {
-  return (r && r.legs || []).some(l =>
-    l.kind === "transit" && (
-      (l.lineCode && l.lineCode.toUpperCase() === "LB") ||
-      (l.lineOp === "NTMC" && (l.lineCode === "LB" || /三鶯/.test(l.name || ""))) ||
-      /三鶯/.test(l.name || "") ||
-      (l.routeUID && /NTMC_LB|LB/i.test(l.routeUID)) ||
-      (l.from && l.from.stopUID && /^LB\d/i.test(l.from.stopUID)) ||
-      (l.to && l.to.stopUID && /^LB\d/i.test(l.to.stopUID)) ||
-      (l.from && l.from.name && /三峽|頂埔|媽祖田|長壽山|橫溪|龍埔|台北大學|陶瓷老街|國華|永吉公園|鶯桃福德/.test(l.from.name) && l.to && l.to.name && /三峽|頂埔|媽祖田|長壽山|橫溪|龍埔|台北大學|陶瓷老街|國華|永吉公園|鶯桃福德/.test(l.to.name))
-    )
-  );
-}
-
-function isRailMode(m) { return m === "mrt" || m === "metro" || m === "lrt" || m === "tra" || m === "thsr"; }
-function hasRailLeg(r) { return (r && r.legs || []).some(l => l.kind === "transit" && isRailMode(l.mode)); }
-function hasBusRailTransfer(r) { return hasRailLeg(r) && (r && r.legs || []).some(l => l.kind === "transit" && l.mode === "bus"); }
-function isBikeRoute(r) { return (r && r.legs || []).some(l => l.kind === "bike") && !hasTransitLeg(r); }
-function isDirectBusRoute(r) { return !isBikeRoute(r) && !hasRailLeg(r) && (r && r.legs || []).some(l => l.kind === "transit" && l.mode === "bus"); }
-
-function hasTransitLeg(r) { return (r && r.legs || []).some(l => l.kind === "transit"); }
-function isLongBike(r) { return isBikeRoute(r) && !hasTransitLeg(r) && ((r.dur || 0) > 90 || ((r.end - r.start) > 90 * 60000)); }
-
-function mergeLbAndOtp(otpRoutes, ownRoutes) {
-  // 取 ownPlan 結果中「有 NTMC LB 搭乘段」的路線
-  const lbRoutes = (ownRoutes || []).filter(hasLbLeg);
-  // OTP 路線中含三鶯線段的整條丟掉（路網不完整）；其餘 OTP 路線（YouBike、公車等）保留
-  const cleanOtp = (otpRoutes || []).filter(r => !hasLbLeg(r));
-  const merged = lbRoutes.concat(cleanOtp);
-  if (!merged.length) return null;
-  const walkOf = r => (r.legs || []).reduce((a, l) => a + (l.kind === "walk" ? l.dur : 0), 0);
-  const cmp = (a, b) => (a.end - b.end) || a.dur - b.dur || a.transfers - b.transfers || walkOf(a) - walkOf(b);
-  const hasTransit = merged.some(hasTransitLeg);
-  merged.sort((a, b) => {
-    if (hasTransit) {
-      const la = isLongBike(a), lb = isLongBike(b);
-      if (la !== lb) return la ? 1 : -1;
-    }
-    return cmp(a, b);
-  });
-  return merged;
-}
-
-function mergeOtpAndOwn(otpRoutes, ownRoutes, opts = {}) {
-  const { lbMode = false } = opts;
-  if (lbMode || (otpRoutes || []).some(hasLbLeg)) {
-    return mergeLbAndOtp(otpRoutes, ownRoutes);
-  }
-
-  const ownRail = (ownRoutes || []).filter(hasRailLeg);
-  const walkOf = r => (r.legs || []).reduce((a, l) => a + (l.kind === "walk" ? l.dur : 0), 0);
-  const cmp = (a, b) => (a.end - b.end) || a.dur - b.dur || a.transfers - b.transfers || walkOf(a) - walkOf(b);
-
-  if (!ownRail.length) {
-    const list = (otpRoutes && otpRoutes.length) ? otpRoutes.slice() : (ownRoutes || []).slice();
-    const hasTransit = list.some(hasTransitLeg);
-    if (hasTransit) {
-      list.sort((a, b) => {
-        const la = isLongBike(a), lb = isLongBike(b);
-        if (la !== lb) return la ? 1 : -1;
-        return cmp(a, b);
-      });
-    }
-    return list;
-  }
-
-  // 依搭乘路線組合（例如 bus:602>mrt:淡水信義線 或 mrt:淡水信義線）分組，先挑每種組合最快的一條放在前段，
-  // 確保公車轉捷運、步行到車站搭捷運、OTP YouBike、OTP 直達公車都能在列表前段同時呈現，不被同路線多班次洗版
-  const patternOf = r => (r.legs || []).filter(l => l.kind === "transit").map(l => `${l.mode}:${l.lineCode || l.name || ""}`).join(">");
-  const dedupeByPattern = arr => {
-    const sorted = arr.slice().sort(cmp);
-    const seen = new Set(), primary = [], rest = [];
-    for (const r of sorted) {
-      const k = patternOf(r);
-      if (!seen.has(k)) { seen.add(k); primary.push(r); }
-      else rest.push(r);
-    }
-    return { primary, rest };
-  };
-
-  const busRail = dedupeByPattern(ownRail.filter(hasBusRailTransfer));
-  const pureRail = dedupeByPattern(ownRail.filter(r => !hasBusRailTransfer(r)));
-  const allOtpBike = (otpRoutes || []).filter(isBikeRoute);
-  const otpBike = allOtpBike.filter(r => !isLongBike(r)).slice().sort(cmp);
-  const longBike = allOtpBike.filter(isLongBike).slice().sort(cmp);
-  const otpBusOrOther = (otpRoutes || []).filter(r => !isBikeRoute(r)).slice().sort(cmp);
-
-  const head = [];
-  const pushUnique = (target, arr, limit) => {
-    let n = 0;
-    for (const r of arr) {
-      if (limit != null && n >= limit) break;
-      if (!target.includes(r)) { target.push(r); n++; }
-    }
-  };
-
-  pushUnique(head, busRail.primary, 1);
-  pushUnique(head, pureRail.primary, 1);
-  pushUnique(head, otpBike, 1);
-  pushUnique(head, otpBusOrOther, 1);
-  head.sort(cmp);
-
-  const tail = [];
-  pushUnique(tail, busRail.primary.slice(1));
-  pushUnique(tail, pureRail.primary.slice(1));
-  pushUnique(tail, otpBike.slice(1));
-  pushUnique(tail, otpBusOrOther.slice(1));
-  pushUnique(tail, busRail.rest);
-  pushUnique(tail, pureRail.rest);
-  tail.sort(cmp);
-
-  // 超長 YouBike（>90分）一律排在大眾運輸方案之後
-  pushUnique(tail, longBike);
-
-  const out = head.concat(tail.filter(r => !head.includes(r)));
-  return out;
-}
-
 // 路上步行公尺：有 OSRM 就用（不會短於直線；比直線長 4 倍以上多半是定位到別條路，改回估算），沒有就直線×1.3
 function rpWalkM(W, p, lat, lon) { const s = haversine(p.lat, p.lon, lat, lon), v = W && W.get(rpLL(lat, lon)); return v != null && v <= s * 4 + 200 ? Math.max(v, s) : s * 1.3; }
 // v2.51.4：這段步行有沒有用到路網距離（有就標「路網」，沒有標「直線估算」）
 function rpWalkSrc(W, p, lat, lon) { const s = haversine(p.lat, p.lon, lat, lon), v = W && W.get(rpLL(lat, lon)); return v != null && v <= s * 4 + 200 ? "osrm" : "line"; }
-const rpStreetW = (W, p, lat, lon) => Math.ceil(rpWalkM(W, p, lat, lon) / RP_WSPD);
 // 要問步行距離的點：附近車站（RP_WALK_ST 內，若無則退回 RP_FALLBACK_WALK_ST 取最近 2 站）＋附近公車的上下車站牌（＋直達公車在終點附近的下車站牌）
 function rpWalkPts(S, p, B, dirTo) {
   let nearSt = S ? S.near(p.lat, p.lon, RP_WALK_ST) : [];
@@ -9347,7 +8495,7 @@ async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
   // 對不到時刻表的才用下面的班距估計
   if (ref) {
     // v2.27.1：現在出發也要算上走到第一個上車站的時間（以前只比第一班車的開車時間，出門時間可能早於現在）
-    const now = ref, late = r => { if (when === "dep") return r.start - ref; const t = r.legs.find(l => l.kind === "transit"); return t ? tms(t.from.time) - preWalk(r) - ref : 0; };
+    const late = r => { if (when === "dep") return r.start - ref; const t = r.legs.find(l => l.kind === "transit"); return t ? tms(t.from.time) - preWalk(r) - ref : 0; };
     // 指定出發：顯示到分鐘也不能早於指定時間；現在出發：TDX 的「現在」常慢幾分鐘，容許1分鐘
     const gone = r => when === "dep" ? Math.floor(r.start / 60000) < Math.floor(ref / 60000) : late(r) < -60000;
     // 第一段是捷運／輕軌／公車這類班次密的：改搭下一班（往後推「已過的時間＋一個班距」），只要下一段前的等車時間夠吸收就照樣可行
@@ -10279,7 +9427,6 @@ async function planRetime(r, stOf, opt) {
   return o;
 }
 const MODE_NAME = { bus: "公車", mrt: "捷運", lrt: "輕軌", tra: "台鐵", thsr: "高鐵" };
-const addNote = (a, b) => a ? a + "；" + b.replace(/^淡海輕軌已依官方時刻表校正：|^.*?已依官方時刻表校正：/, "") : b;
 const hmTpe = ms => isoTpe(ms).slice(11, 16);
 // 路線「形狀」：搭哪些車、在哪上下車（不看時間），用來判斷是不是同一種走法
 // 第一段車之前的步行（不含等車）
@@ -10653,7 +9800,6 @@ window.dataApi = async (action, p = {}) => {
 const dataApi0 = async (action, p = {}) => {
   switch (action) {
     case "nearby": return nearby(p);
-    case "busNearEta": return busNearEta(p.lat, p.lon, p.r, p.profile || "main", p.tdxUrl, p.geoKey, p.fresh, p.opt || p);
     case "route": return routeView(p);
     case "schedule": return busSchedule(p || {});
     case "schStatus": return authedGet("/bus/sch/meta");
@@ -10664,15 +9810,11 @@ const dataApi0 = async (action, p = {}) => {
     case "s2sBatchRun": return s2sBatchRun(p || {});
     case "s2sBatchSkipCur": return s2sBatchSkipCur();
     case "s2sBatchReset": return s2sBatchReset();
-    case "s2sDocGet": return s2sDocGet(p || {});
-    case "walkTable": return walkTable(p.o, p.d, p.oStops, p.dStops);   // Opus：測試分兩次 table 的間隔用
-    case "s2sRouteGet": return s2sRouteGet(p || {});
     case "s2sSampleGet": return s2sSampleGet();
     case "s2sSampleClear": return s2sSampleClear();
     case "s2sPending": return s2sPending(p || {});
     case "s2sLocalCounts": return s2slCounts(p && p.c);
     case "s2sLocalGet": return s2slGet(p.c, p.route);
-    case "s2sLocalPut": case "s2slPut": return s2slPut(p);
     case "s2sLocalDlBatchGet": return s2sLocalDlBatchGet(p || {});
     case "s2sLocalDlBatchPrepare": return s2sLocalDlBatchPrepare(p || {});
     case "s2sLocalDlBatchRun": return s2sLocalDlBatchRun(p || {});
@@ -10686,7 +9828,6 @@ const dataApi0 = async (action, p = {}) => {
     case "s2sLocalUpBatchOpen": return s2sLocalUpBatchOpen();
     case "s2sLocalExportAll": return s2sLocalExportAll(p && p.c);
     case "s2sLocalClearAll": return s2slClear();
-    case "s2slMigrateOnce": return s2slMigrateOnce();
     case "schBuild": return schBuild(p || {});
     case "khhSchDate": return khhSchDate();
     case "railBoard": return railBoard(tdx, p);
@@ -10714,13 +9855,10 @@ const dataApi0 = async (action, p = {}) => {
     case "busIndex": return busIndex();
     case "busHeal": return busHeal(p.uids, p.cities);
     case "planRoutes": return planRoutes(p);
-    case "busDirect": return busDirectPlan(p || {});
     case "walkRoute": return walkRoute(p || {});
     case "locatePlan": return locatePlan();
     case "planLive": return planLive(p);
     case "planLiveFix": return planLiveFix(p);
-    case "rpBusNear": return rpBusNear(p || {});
-    case "liveFavs": return liveFavs(p.favs || {}, p.fresh);
     case "gmapImg": return gmapImg(p || {});
     case "geoSearch": return geoSearch(p);
     case "geocode": return geocodeAddress(p);
@@ -10730,9 +9868,7 @@ const dataApi0 = async (action, p = {}) => {
     case "viewportCityData": return viewportCityData(p || {});
     case "stopSearch": return stopSearch(p || {});
     case "stopAt": return stopAt(p || {});
-    case "loadPdaThbMap": return loadPdaThbMap();
     case "refreshNwtRoutes": return refreshNwtRoutes(p.routes || [], p.opt || {});
-    case "fillOfficialEta": return fillOfficialEta(p.rows || [], p.opt || {});
     case "bikeAt": return bikeAt(p || {});
     case "railSearch": return railSearch(p || {});
     case "busDest": return busDest(p || {});
@@ -10743,17 +9879,14 @@ const dataApi0 = async (action, p = {}) => {
     case "scSub": return scCall("POST", "/shortcut/sub", { sub: p.sub });
     case "scRevoke": return scCall("POST", "/shortcut/revoke", {});
     case "scTry": return scTry(p || {});
-    case "lineView": return lineView(tdx, p && BR_BASE[p.line] ? { ...p, line: BR_BASE[p.line] } : p);
     case "trainView": return trainView(tdx, p);
     case "tripView": return tripView(tdx, p && BR_BASE[p.line] ? { ...p, line: BR_BASE[p.line] } : p);
     case "stationTT": return stationTT(p || {});
     case "ttMeta": return ttMeta(true);
-    case "buildTrips": return buildTrips(p.tt);
     case "ttSystems": return TT_SYSTEMS;
     case "ttRefresh": return ttRefresh(p.op, p.pass, p.onStep);
     case "guestSync": return guestSync(p || {});
     case "gsyncGet": return gsyncCall("GET", p.pass);
-    case "ttAuth": { const r = await fetch(`${getProxy()}/tt/auth`, { method: "POST", headers: { "x-admin": p.pass } }); if (!r.ok) throw new Error("管理密碼錯誤"); return true; }
     case "pushKey": return pushCall("GET", "/push/key");
     case "pushTest": return pushCall("POST", "/push/test", { sub: p.sub });
     case "remindCreate": {

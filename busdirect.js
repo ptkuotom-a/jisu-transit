@@ -338,7 +338,7 @@
   }
 
   function plan(input) {
-    const { records, stops, o, d, when, time, opts, s2s, sor, cand, walkTable, live, nowMs, sorOneStop } = input || {};
+    const { records, stops, o, d, when, time, opts, s2s, sor, walkTable, live, nowMs, sorOneStop } = input || {};
     const P = opts || {};
     const bad = m => ({ status: "bad-params", message: m, routes: [] });
 
@@ -1569,7 +1569,7 @@
       }
     }
     for (const b of (bus || [])) {
-      const ready = t0 + b.walk * RP_MS, dep = b.dep, lv = b.live;
+      const dep = b.dep, lv = b.live;
       const m = Math.ceil((dep + (b.ride + b.stWalk) * RP_MS - t0) / RP_MS);
       put(b.key, m, { type: "bus", m, opt: b, dep, live: lv, alts: b.alts || [] });
     }
