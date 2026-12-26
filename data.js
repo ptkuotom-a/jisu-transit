@@ -170,6 +170,18 @@ function youbikeFeed(fresh) {   // 2026-11-30：全台 YouBike 即時車位改�
 function withoutBikeLive(s) {
   return { ...s, AvailableRentBikes: null, AvailableReturnBikes: null, AvailableRentBikesDetail: null, ServiceStatus: null, SrcUpdateTime: null, UpdateTime: null, src: null };
 }
+// v2.60.55：/home/near、/od/ybstn、/od/bike 都是主機同一份 GBFS，本來就帶車位數；直接用，附近和收藏不必再下載全台車位（/od/yblive）。欄位和 youbikeFeed 相同
+const ybLiveOf = s => ({ ...withoutBikeLive(s), AvailableRentBikes: s.AvailableRentBikes ?? null, AvailableReturnBikes: s.AvailableReturnBikes ?? null,
+  AvailableRentBikesDetail: { GeneralBikes: null, ElectricBikes: null }, ServiceStatus: s.ServiceStatus === 1 ? 1 : 2, SrcUpdateTime: s.SrcUpdateTime || null, src: "yb" });
+const ybHasLive = j => !!(j && j.live === true && Array.isArray(j.list));
+async function ybByIds(ids, fresh) {   // 收藏的 YouBike：只問這幾站（60 秒內重用，和原本全台車位相同）；讀不到才用全台車位
+  if (!fresh && ybFeedP && Date.now() - ybFeedAt < 60000) return youbikeFeed(false);
+  try {
+    const j = await odMemoGet(`/od/bike?ids=${[...new Set(ids)].sort().join(",")}`, fresh ? 0 : 60000, 8000);
+    if (ybHasLive(j)) { const m = {}; for (const s of j.list) m[s.StationUID] = ybLiveOf(s); return m; }
+  } catch (e) {}
+  return youbikeFeed(fresh);
+}
 function withYoubikeFeed(stations, map) {
   return stations.map(s => map[s.StationUID] ? { ...withoutBikeLive(s), ...map[s.StationUID], src: "yb" } : withoutBikeLive(s));
 }
@@ -270,7 +282,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   const qStop = geoKey ? +geoKey.split(",")[2] : Math.min(r + 100, 1000);
 
   // v2.60.30：附近站牌一律只問 OTP（/otp/stops?bus=1，含公路客運、不合併同名站）；讀不到時不退回雲端舊清單或快取
-  const otpP = otpNearStops(lat, lon, qStop, fresh);
+  const otpP = otpNearStops(lat, lon, qStop, fresh, opt.home);   // v2.60.55：開機的合併請求 /home/near 已含站牌就直接用
   // v2.60.53：雲端時刻表索引（/bus/sch/meta）跟位置無關，和附近站牌同時問（以前等站牌回來才問，約多等 1 秒）
   const schMetaP = schMetaGet().catch(() => null);
   // v2.60.53：上次在附近（3 公里內）用到的縣市，現在就先開始讀時刻表分片（以前等站牌回來才知道縣市）
@@ -321,7 +333,9 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
   // v2.60.30：先問自建（最近的 120 站）；不再呼叫舊開放資料或官網站牌即時
   const nearIds = nearSt.map(s => s.StopUID).filter(Boolean).sort((a, b) => (stopDistMap.get(a) ?? 1e9) - (stopDistMap.get(b) ?? 1e9)).slice(0, 120);
   // v2.60.45：/live/stops 先發出、不等它回來就同時讀雲端時刻表（兩者互不相依；以前排隊多等約 1～2 秒）
-  const jlP = nearIds.length ? jisuStopsEta(nearIds, fresh ? 0 : 15000).catch(() => null) : Promise.resolve(null);
+  // v2.60.55：合併請求 /home/near 已含這些站的到站時間就直接用；少了任何一站就照舊問 /live/stops
+  const homeLive = homeLiveFor(opt.home, nearIds);
+  const jlP = !nearIds.length ? Promise.resolve(null) : homeLive ? Promise.resolve(homeLive.list.length ? homeLive : null) : jisuStopsEta(nearIds, fresh ? 0 : 15000).catch(() => null);
   const uncoveredStops = nearSt;
   // v2.60.48：主機每 30 秒預組全台站牌即時（out/stops），/live/stops 一個請求就含附近各站所有路線的方向、到站、下一班與路線名。
   // 它一回來就先畫到站（eta 早期階段），不等雲端時刻表分片、/live/routes 與站序；下面的完整流程照舊跑完後再取代。
@@ -705,16 +719,55 @@ async function jisuRouteEta(routeUID, ttl = 15000) {
     return null;
   }
 }
+// v2.60.55 使用者「有沒有辦法在合併請求減少時間」：首頁附近的站牌、到站、YouBike 合成一個 /home/near（主機一次查好），不用等站牌回來才問到站。
+// 失敗、格式不對、或某部分是 null 時，只有那部分退回原本的分開問法；4 秒還沒回就同時改問原本的，誰先到用誰。
+const HOME_SLOW_MS = 4000;
+let homeOffUntil = 0;
+const homeJobs = new Map();
+function homeNear(path) {
+  if (homeJobs.has(path)) return homeJobs.get(path);
+  if (Date.now() < homeOffUntil) return null;
+  const job = { done: false, v: null, p: null };
+  job.p = authedGet(path, 8000).then(j => j && j.v === 1 ? j : null).catch(e => {
+    if (e && e.status !== 401) homeOffUntil = Date.now() + (e.status === 404 ? 36e5 : 6e4);   // 沒有這個端點：1 小時內不再試；其他失敗：1 分鐘
+    return null;
+  }).then(v => { job.v = v; job.done = true; if (homeJobs.get(path) === job) homeJobs.delete(path); return v; });
+  homeJobs.set(path, job);
+  return job;
+}
+async function homeOr(job, pick, old) {   // 合併請求有這部分就用，沒有就走原本的問法
+  if (!job) return old();
+  const h = await Promise.race([job.p, new Promise(r => setTimeout(() => r(undefined), HOME_SLOW_MS))]);
+  if (h !== undefined) return (h && pick(h)) || old();
+  return new Promise((ok, bad) => {
+    let left = 2, err = null;
+    const got = v => { if (v) ok(v); else if (--left === 0) err ? bad(err) : ok(null); };
+    job.p.then(h2 => got(h2 && pick(h2)));
+    old().then(got, e => { err = e; got(null); });
+  });
+}
+function homeLiveFor(job, ids) {
+  const h = job && job.done ? job.v : null;
+  if (!h || !Array.isArray(h.live) || !Array.isArray(h.asked)) return null;
+  const A = new Set(h.asked);
+  if (!ids.every(x => A.has(x))) return null;
+  const W = new Set(ids), v = { src: "jisu-live", list: h.live.filter(e => e && W.has(e.StopUID)) };
+  odMemo.set(`/live/stops?ids=${enc(ids.join(","))}`, { t: Date.now(), v });   // 和單獨問 /live/stops 一樣，短時間內重用
+  return v;
+}
 const otpNearMemo = new Map();
+const otpNearKey = (lat, lon, r) => `${(+lat).toFixed(4)},${(+lon).toFixed(4)},${r}`;
+const otpNearHit = (lat, lon, r) => { const h = otpNearMemo.get(otpNearKey(lat, lon, r)); return !!(h && Date.now() - h.t < 600000); };
 const otpNearJobs = new Map();
-async function otpNearStops(lat, lon, r, fresh) {   // v2.60.30：OTP 公車站牌（僅快取成功結果 10 分鐘；失敗回 null，不寫快取，下次刷新重試）
-  const key = `${(+lat).toFixed(4)},${(+lon).toFixed(4)},${r}`, h = otpNearMemo.get(key);
+async function otpNearStops(lat, lon, r, fresh, home = null) {   // v2.60.30：OTP 公車站牌（僅快取成功結果 10 分鐘；失敗回 null，不寫快取，下次刷新重試）
+  const key = otpNearKey(lat, lon, r), h = otpNearMemo.get(key);
   if (!fresh && h && Date.now() - h.t < 600000) return h.v;
   if (fresh) otpNearMemo.delete(key);
   if (otpNearJobs.has(key)) return otpNearJobs.get(key);
   const job = (async () => {
     try {
-      const j = await authedGet(`/otp/stops?bus=1&lat=${lat}&lon=${lon}&radius=${Math.max(200, Math.min(1200, +r || 500))}`, 8000);
+      const j = await homeOr(home, x => Array.isArray(x.stops) ? { result: "success", d: x.stops } : null,
+        () => authedGet(`/otp/stops?bus=1&lat=${lat}&lon=${lon}&radius=${Math.max(200, Math.min(1200, +r || 500))}`, 8000));
       if (!j || j.result !== "success" || !Array.isArray(j.d)) return null;
       const v = { d: j.d }; otpNearMemo.set(key, { t: Date.now(), v }); if (otpNearMemo.size > 50) otpNearMemo.delete(otpNearMemo.keys().next().value);
       return v;
@@ -1844,10 +1897,13 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
     } catch (e) {}
   };
 
-  const etaP = doBus ? busNearEta(lat, lon, qBus, "main", `${BASE}/advanced/v2/Bus/EstimatedTimeOfArrival/NearBy${nearbyQ(lat, lon, qBus)}&%24top=600&%24format=JSON`, `s|${lat},${lon},${qStop}`, fresh, { auto: !!auto, onStopsEarly: handleStopsEarly, onEarlyRows: handleEarlyBus }) : SKIP;
+  // v2.60.55：站牌還沒有（開機、換位置、下拉更新）→ 站牌＋到站＋YouBike 合成一個請求；站牌已在手機上時到站與 YouBike 本來就能同時問，照舊
+  const ybPath = `/od/ybstn?lat=${lat}&lon=${lon}&r=${qBike}`, ybMemoOk = () => { const m = odMemo.get(ybPath); return !fresh && !!(m && Date.now() - m.t < 60000 && ybHasLive(m.v)); };
+  const home = doBus && (fresh || !otpNearHit(lat, lon, qStop)) ? homeNear(`/home/near?lat=${lat}&lon=${lon}&rs=${Math.max(200, qStop)}&rd=${qBus + 30}${doBike && !ybMemoOk() ? `&rb=${qBike}` : ""}`) : null;
+  const etaP = doBus ? busNearEta(lat, lon, qBus, "main", `${BASE}/advanced/v2/Bus/EstimatedTimeOfArrival/NearBy${nearbyQ(lat, lon, qBus)}&%24top=600&%24format=JSON`, `s|${lat},${lon},${qStop}`, fresh, { auto: !!auto, home, onStopsEarly: handleStopsEarly, onEarlyRows: handleEarlyBus }) : SKIP;
   const isThbStop = s => /^THB/.test((s && s.StopUID) || "");
   const busP = !doBus ? SKIP : (async () => {
-    const otpS = await otpNearStops(lat, lon, qStop, fresh);   // v2.60.30：站牌清單一律只用 OTP（與 busNearEta 共用，成功才快取 10 分鐘）
+    const otpS = await otpNearStops(lat, lon, qStop, fresh, home);   // v2.60.30：站牌清單一律只用 OTP（與 busNearEta 共用，成功才快取 10 分鐘）
     const eta = await etaP;
     if (!otpS) {
       if (eta && !eta.noLiveWhy) eta.noLiveWhy = "暫時讀不到站牌，請稍後下拉更新";
@@ -1857,13 +1913,14 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
     const hw = otpS.d.filter(a => /^THB/.test(a[0])).map(stopUnpack);
     return [eta, [...city, ...hw]];
   })();
-  // /od/ybstn 只提供靜態站點；全台 YouBike 即時車位一律先取官網 feed。
+  // v2.60.55：合併請求或 /od/ybstn 本來就帶即時車位（主機 GBFS，每分鐘更新），60 秒內重用；沒帶車位才下載全台車位。
   const bkKey = `b|${lat},${lon},${qBike}`;
   const bikeP = !doBike ? SKIP : (async () => {
     // 雲端站點尚未就緒（503 fallback:tdx）或讀取失敗時，不把空清單寫進永久快取。
-    let list = [], cloudOK = false;
+    let list = [], cloudOK = false, ybLive = null;
     try {
-      const j = await odMemoGet(`/od/ybstn?lat=${lat}&lon=${lon}&r=${qBike}`, fresh ? 0 : 6 * 3600000);
+      const j = ybMemoOk() ? odMemo.get(ybPath).v : await homeOr(home, h => ybHasLive(h.bikes) ? h.bikes : null, () => odMemoGet(ybPath, fresh ? 0 : 60000));
+      if (ybHasLive(j)) { ybLive = j.list.map(ybLiveOf); odMemo.set(ybPath, { t: (odMemo.get(ybPath) || {}).v === j ? odMemo.get(ybPath).t : Date.now(), v: j }); }
       if (Array.isArray(j.list)) { list = j.list.map(withoutBikeLive); cloudOK = true; }
     } catch (e) {
       const old = await IDB.get("geo|" + bkKey).catch(() => null);
@@ -1880,6 +1937,7 @@ async function nearby({ settings = {}, favs = { bus: [], bike: [] }, only = null
       const am = {}; for (const a of od.list || []) am[a.StationUID] = a;
       return am;
     };
+    if (ybLive) return [list, ybLive];
     let feed = null;
     try { feed = await youbikeFeed(fresh); } catch (e) {}
     let live = withYoubikeFeed(list, feed || {});
@@ -2314,7 +2372,7 @@ async function liveFavs(favs, fresh) {
     }
     if (feedU.length) {
       try {
-        const map = await youbikeFeed(fresh);
+        const map = await ybByIds(feedU, fresh);
         for (const uid of feedU) {
           if (map[uid]) out.bike[uid] = odBikeLive(map[uid], "yb");
           else if (isOdBike(uid)) northU.push(uid);

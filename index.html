@@ -1952,7 +1952,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.54';   // 要跟 sw.js 的 VERSION（jisu-v2.60.54）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.55';   // 要跟 sw.js 的 VERSION（jisu-v2.60.55）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -4032,7 +4032,7 @@ function vSettings() {
     <dt>YouBike 站點</dt><dd>YouBike 官方統一 feed 的站名與座標。手機比對站號和站名，有變才寫回雲端，一天最多一次；沒變不更新。車位不寫進雲端</dd>
     <dt>YouBike 車位</dt><dd>由這支手機直接讀 YouBike 官方統一 feed，不經雲端轉發。讀不到時，台北與新北改用市府開放資料，其餘縣市改用 TDX</dd>
     <dt>公車與軌道車站、時刻表</dt><dd>交通部 TDX 運輸資料流通服務（官方）</dd>
-    <dt>公車即時到站與時刻表</dt><dd>優先使用自建即時資料（/live/stops、/live/routes、/live/route），無即時資料時以雲端時刻表顯示下一班發車時刻</dd>
+    <dt>公車即時到站與時刻表</dt><dd>優先使用自建即時資料（/home/near、/live/stops、/live/routes、/live/route），無即時資料時以雲端時刻表顯示下一班發車時刻</dd>
     <dt>公車站牌清單</dt><dd>統一透過 OpenTripPlanner（OTP）取得附近與地圖站牌清單（含市區公車與公路客運）；暫時讀不到時顯示空狀態，下次重新整理再試</dd>
     <dt>公車站序（目的地篩選）</dt><dd>台北：臺北市政府交通局開放資料（站牌、路線、附屬路線站序）；新北：新北市政府交通局「公車站位資訊」；其他縣市與公路客運：TDX</dd>
     <dt>北捷、環狀線即時到站</dt><dd>北捷即時：北捷官網（擁擠度）→ Bus+ → TDX。先讀北捷官網「列車到站資訊」（含列車所在路段的擁擠度，經自己的伺服器整理）；讀不到時改用 Bus+ 公開資料（非官方），再不行改用 TDX 即時看板（只有進站中列車）＋時刻表。新北投、小碧潭支線官網未支援，照舊用 Bus+</dd>
