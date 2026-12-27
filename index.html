@@ -1955,7 +1955,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.56';   // 要跟 sw.js 的 VERSION（jisu-v2.60.56）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.57';   // 要跟 sw.js 的 VERSION（jisu-v2.60.57）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -5626,6 +5626,11 @@ function closeRoute(quiet) {
   while (S.back && S.back.length && S.back[S.back.length - 1].page === S.page) S.back.pop();
   if (S.back && S.back.length) { stackPop(quiet); return; }   // 路線規劃的頁面堆疊：回到上一頁
   S.back = [];
+  if (S.plan && (S.page === 'plan' || S.page === 'planDetail')) {
+    if (typeof planCancelInFlight === 'function') planCancelInFlight();
+    S.plan.tok = (S.plan.tok || 0) + 1;
+    S.plan.loading = false; S.plan.extraBusy = false; S.plan.liveBusy = false; S.plan.pendRes = null;
+  }
   if (!quiet && !reduceMotion()) slideEls(baseEls(), -innerWidth * PARA, 0, 280);   // 底下的主畫面跟著滑回來
   S.line = null; S.route = null; S.rail = null; S.railCrowd = null; S.stttCrowd = null; S.page = null; const p = $('#routePage'); p.classList.remove('open'); p.setAttribute('aria-hidden','true'); render();
   if (typeof window.__ssResumeIfReady === 'function') window.__ssResumeIfReady();
@@ -6241,7 +6246,7 @@ function planHtml() {
   if (P.loading && !P.res) h += skel(3);
   else if (P.err) h += `<div class="note" style="margin-top:14px">${esc(P.err)}</div>`;
   else if (P.res) {
-    h += `<div class="sec" id="planRes"><h2>建議路線</h2><span class="side">${P.res.length}條${P.liveBusy ? '・查公車即時中' : ''}</span></div>`;
+    h += `<div class="sec" id="planRes"><h2>建議路線</h2><span class="side">${P.res.length}條${P.extraBusy ? '・補充方案中' : P.liveBusy ? '・查公車即時中' : ''}</span></div>`;
     if (P.res[0] && P.res[0].nightNote) h += `<div class="note" style="margin:0 0 10px">${esc(P.res[0].nightNote)}</div>`;   // 2026-11-29：深夜已無接駁時說明
     h += P.res.length ? P.res.map((r, i) => planCard(r, i)).join('') : `<div class="note">找不到可行的路線。試著打開更多交通工具，或換個時間。</div>`;
     if (P.res.some(r => r.src === 'self') && !P.moreUsed) h += `<button class="btn sec2" data-act="planMore" style="margin-top:10px">更多選擇</button>`;
@@ -6418,36 +6423,65 @@ function planSrcLine(r) {
   const txt = [head, tags.join('・')].filter(Boolean).join('・');
   return txt ? `<div class="sub pnote${r.src === 'google' ? ' gsrc' : ''}">${esc(txt)}</div>` : '';
 }
+function planCancelInFlight() {
+  const P = S.plan;
+  if (P && P.ac) {
+    try { P.ac.abort(); } catch (e) {}
+    P.ac = null;
+  }
+}
 async function planGo(more) {
   const P = S.plan; if (!P.o || !P.d) return;
   const modes = PLAN_MODES.filter(([k]) => P.modes[k]).map(x => x[2]);
   const walkOnly = !modes.length && !P.modes.bike && !!P.modes.walk;   // v2.51.4：只選步行也能規劃
   if (!modes.length && !walkOnly) { P.err = '至少選一種交通工具'; P.res = null; renderPage(); return; }
+  planCancelInFlight();
+  const ac = new AbortController();
+  P.ac = ac;
   const tok = P.tok = (P.tok || 0) + 1;
-  P.loading = true; P.err = null; P.liveBusy = false; P.pendRes = null;
+  P.loading = true; P.err = null; P.liveBusy = false; P.extraBusy = false; P.pendRes = null;
   // v2.33.0：起訖有「目前位置」：按下後才確認座標（近期／快速定位夠準就直接用），還在定位就顯示「定位中…」，拿到座標接著規劃
   if (P.o.here || P.d.here) {
     P.locating = true; renderPage();
     const ok = await planFillHere();
-    if (tok !== P.tok) return;
+    if (tok !== P.tok || ac.signal.aborted) return;
     P.locating = false;
-    if (!ok) { P.loading = false; P.err = P.locErr; P.res = null; if (S.page === 'plan') renderPage(); return; }
+    if (!ok) { if (P.ac === ac) P.ac = null; P.loading = false; P.err = P.locErr; P.res = null; if (S.page === 'plan') renderPage(); return; }
   }
   renderPage();
   try {
-    const res = await api('planRoutes', { o:P.o, d:P.d, modes, yb: !!P.modes.bike, walk: !!P.modes.walk, when:P.when, time: P.when === 'now' ? null : (P.time || localIso(new Date())), more: more === true, onLive: L => planLiveDone(tok, L) });
-    if (tok === P.tok) { P.res = res; P.err = null; P.moreUsed = more === true; P.liveBusy = res.some(r => r.livePending); }
+    const res = await api('planRoutes', { o:P.o, d:P.d, modes, yb: !!P.modes.bike, walk: !!P.modes.walk, when:P.when, time: P.when === 'now' ? null : (P.time || localIso(new Date())), more: more === true, signal: ac.signal, onLive: (L, meta) => planLiveDone(tok, L, meta) });
+    if (tok === P.tok && !ac.signal.aborted) {
+      P.res = res; P.err = null; P.moreUsed = more === true;
+      P.liveBusy = !!(res && res.some(r => r.livePending));
+      P.extraBusy = !!(res && res.extraPending);
+      if (!P.extraBusy && P.ac === ac) P.ac = null;
+    }
   }
-  catch (e) { if (tok === P.tok) { P.err = e.message === 'NO_PROXY' ? '尚未設定資料來源' : e.message; P.res = null; } }
-  if (tok !== P.tok) return;
+  catch (e) {
+    if (tok === P.tok && !ac.signal.aborted) {
+      if (P.ac === ac) P.ac = null;
+      P.err = e.message === 'NO_PROXY' ? '尚未設定資料來源' : e.message; P.res = null;
+    }
+  }
+  if (tok !== P.tok || ac.signal.aborted) return;
   P.loading = false; if (S.page === 'plan') { renderPage(); if (P.res && P.res.length) planScrollRes(); }
 }
-// v2.33.0：第一段公車的即時查詢在背景做完（最多2次，和以前一樣）：換上新清單（可能改變排序）；在別頁時先存著，回到列表才換
-function planLiveDone(tok, L) {
+// v2.33.0：第一段公車即時／2026-12-27：Stage 2 OTP 補查背景完成：
+// 在列表頁就更新並重繪；在詳情頁或規劃子頁時暫存至 P.pendRes（不跳走已開詳情、不換 P.sel），已離開規劃流程則丟棄
+function planLiveDone(tok, L, meta) {
   const P = S.plan; if (!P || tok !== P.tok) return;
-  P.liveBusy = false;
-  if (L) { if (S.page === 'plan') P.res = L; else P.pendRes = L; }
-  else if (P.res) P.res = P.res.map(r => r.livePending ? { ...r, livePending:false } : r);
+  const hasExtraMeta = !!(meta && 'extraDone' in meta);
+  if (hasExtraMeta && meta.extraDone) { P.extraBusy = false; P.ac = null; }
+  if (!hasExtraMeta || meta.liveDone) P.liveBusy = false;
+  const inPlanStack = S.page === 'plan' || S.page === 'planDetail' || (Array.isArray(S.back) && S.back.some(e => e && e.page === 'plan'));
+  if (L) {
+    if (S.page === 'plan') P.res = L;
+    else if (inPlanStack) P.pendRes = L;
+    else return;
+  } else if (P.res && !hasExtraMeta) {
+    P.res = P.res.map(r => r.livePending ? { ...r, livePending:false } : r);
+  }
   if (S.page === 'plan' && !P.loading) renderPage();
 }
 // 結果出來時，把「建議路線」捲到浮動標題列正下方（不被標題列蓋住）；已經在更下面就不動
@@ -6458,7 +6492,7 @@ function planScrollRes() {
   if (y > pg.scrollTop + 4) pg.scrollTo({ top: y, behavior: 'smooth' });
 }
 // v2.33.0：起訖、時間、交通工具改了：清掉舊結果，也取消還在跑的那次規劃（免得舊起訖的結果蓋上來）；不自動重新規劃
-function planReset() { const P = S.plan; P.res = null; P.err = null; P.tok = (P.tok || 0) + 1; P.loading = false; P.locating = false; P.liveBusy = false; P.pendRes = null; }
+function planReset() { const P = S.plan; planCancelInFlight(); P.res = null; P.err = null; P.tok = (P.tok || 0) + 1; P.loading = false; P.locating = false; P.liveBusy = false; P.extraBusy = false; P.pendRes = null; }
 function planChanged() { planReset(); renderPage(); }
 
 /* 選地點頁：車站、站牌（App 自己的清單）＋ OpenStreetMap 地址／地標 */

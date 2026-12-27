@@ -83,10 +83,17 @@ const isRate = e => !!(e && (e.rate || String(e.message || e).includes(RATE_MSG)
 // 計時涵蓋到讀完內容（r.json() 卡住也會中斷）；讀完後才觸發的 abort 不影響結果
 function fetchT(u, ms, opt) {
   const ac = new AbortController(), tm = setTimeout(() => ac.abort(), ms);
+  const ext = opt && opt.signal;
+  const onExt = ext ? () => { clearTimeout(tm); ac.abort(); } : null;
+  if (ext) {
+    if (ext.aborted) { clearTimeout(tm); ac.abort(); }
+    else ext.addEventListener("abort", onExt, { once: true });
+  }
   const bp = typeof window !== "undefined" && window.BOOT_PERF && window.BOOT_PERF.realData == null ? window.BOOT_PERF : null;   // v2.49.24 開機計時：只記路徑（不記查詢字串）
   const t0 = bp ? performance.now() : 0;
   const rec = ok => { if (bp && bp.requests.length < 60) { let path = ""; try { path = new URL(String(u), location.href).pathname; } catch (e) {} bp.requests.push({ url: path, st: Math.round(t0 - (window.__bootT0 || 0)), dur: Math.round(performance.now() - t0), ok }); } };   // v2.60.45：加開始時間（開機後幾毫秒送出）
-  return fetch(u, { ...(opt || {}), signal: ac.signal }).then(r => { rec(r.ok); return r; }, e => { clearTimeout(tm); rec(false); throw e; });
+  const done = () => { if (ext && onExt) ext.removeEventListener("abort", onExt); };
+  return fetch(u, { ...(opt || {}), signal: ac.signal }).then(r => { rec(r.ok); done(); return r; }, e => { clearTimeout(tm); rec(false); done(); throw e; });
 }
 // v2.49.0 JT-20261030-02：每 10 秒定時更新（auto）期間 AUTO>0（新站補抓 railHeal/exitHeal/busHeal/placeHeal 也略過）：
 // ① tdx() 一律不連網：有上一次同網址的結果就沿用（畫面資料不變），沒有就丟出 notdx 錯誤（各頁原本的「讀取失敗沿用舊資料」接手）
@@ -6663,13 +6670,21 @@ async function authedGet(path, ms = 30000) {
   if (!r.ok) { const m = j && (j.message || j.Message); const er = new Error(r.status === 401 ? "請重新登入" : m || ("錯誤 " + r.status)); er.status = r.status; er.code = j && j.err; throw er; }
   return j;
 }
-// v2.60.6：登入後的 POST（目前只有 /otp/plan）；錯誤格式和 authedGet 相同
-async function authedPost(path, body, ms = 30000) {
+// v2.60.6：登入後的 POST（/otp/plan、/otp/plan/extra）；錯誤格式和 authedGet 相同，並支援外部 AbortSignal
+async function authedPost(path, body, ms = 30000, opt = null) {
   const proxy = getProxy(); if (!proxy) throw new Error("NO_PROXY");
+  const ext = opt && opt.signal;
+  if (ext && ext.aborted) { const ae = new Error("已取消查詢"); ae.name = "AbortError"; ae.aborted = true; throw ae; }
   const s = getSession();
   let r, j = null;
-  try { r = await fetchT(nt(proxy + path), ms, { method: "POST", headers: { "content-type": "application/json", ...(s ? { "x-session": s.token } : {}) }, body: JSON.stringify(body) }); j = await r.json().catch(() => null); }
-  catch (e) { throw new Error(e && e.name === "AbortError" ? TIMEOUT_MSG : "連不到伺服器，請確認網路"); }
+  try {
+    r = await fetchT(nt(proxy + path), ms, { method: "POST", signal: ext || undefined, headers: { "content-type": "application/json", ...(s ? { "x-session": s.token } : {}) }, body: JSON.stringify(body) });
+    j = await r.json().catch(() => null);
+  } catch (e) {
+    if (ext && ext.aborted) { const ae = new Error("已取消查詢"); ae.name = "AbortError"; ae.aborted = true; throw ae; }
+    throw new Error(e && e.name === "AbortError" ? TIMEOUT_MSG : "連不到伺服器，請確認網路");
+  }
+  if (ext && ext.aborted) { const ae = new Error("已取消查詢"); ae.name = "AbortError"; ae.aborted = true; throw ae; }
   if (!r.ok) { const m = j && (j.message || j.Message); const er = new Error(r.status === 401 ? "請重新登入" : m || ("錯誤 " + r.status)); er.status = r.status; throw er; }
   return j;
 }
@@ -8458,37 +8473,59 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
 }
 
 // v2.60.7：OpenTripPlanner（經 Worker POST /otp/plan，要登入）：全國時刻表＋YouBike 即時車位。
-// 有路線就直接用，不再問 Google／TDX；沒登入、OTP 沒設定（503）、找不到（404）、逾時（15 秒）或任何錯誤都回 null，照原本流程規劃
+// 2026-12-27：支援兩階段拆分（phase:"main" 先回主結果，/otp/plan/extra 補查軌道／較趕轉乘）；
+// 舊版 Worker 或設定 JISU_OTP_SPLIT=false／localStorage.jisu_otp_split="0" 時自動退回單階段。
 const OTP_MS = 25000;   // v2.60.49：Worker 主查詢等到 20 秒、整體最多 22 秒，這裡多留 3 秒網路時間
-async function otpPlanTry({ o, d, modes, yb, when, time, onUpd }) {
+function otpSplitEnabled() {
+  try {
+    if (typeof window !== "undefined" && window.JISU_OTP_SPLIT === false) return false;
+    if (typeof localStorage !== "undefined" && localStorage.getItem("jisu_otp_split") === "0") return false;
+  } catch (e) {}
+  return true;
+}
+function otpNewPlanId() {
+  return "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+}
+async function otpPlanTry({ o, d, modes, yb, when, time, onUpd, signal }) {
   if (!getSession() || !o || !d || o.lat == null || d.lat == null) return null;
+  const isAborted = () => !!(signal && signal.aborted);
+  if (isAborted()) return null;
   const isArr = when === "arr";
   const t = (when === "dep" || when === "arr") && time ? String(time).slice(0, 16) : isoTpe(Date.now()).slice(0, 16);
+  const useSplit = otpSplitEnabled();
+  const planId = otpNewPlanId();
+  const t0 = Date.now(), feDeadline = t0 + OTP_MS;
+  const requests = [];
+  const perf = { planId, splitUsed: useSplit, protocol: 1, requests, tMainMs: null, tFirstShowMs: null, tExtraMs: null, tCompleteMs: null, extraCount: 0, extraSkipped: null };
+  const savePerf = () => { try { if (typeof globalThis !== "undefined") globalThis.__otpPlanPerf = perf; } catch (e) {} };
+  const payload = { o: { lat: +o.lat, lon: +o.lon }, d: { lat: +d.lat, lon: +d.lon }, time: t, arr: isArr, yb: !!yb, t: (modes || []).map(String), oName: o.name || "", dName: d.name || "", ...(useSplit ? { phase: "main", planId } : {}) };
   let j;
-  try { j = await authedPost("/otp/plan", { o: { lat: +o.lat, lon: +o.lon }, d: { lat: +d.lat, lon: +d.lon }, time: t, arr: isArr, yb: !!yb, t: (modes || []).map(String), oName: o.name || "", dName: d.name || "" }, OTP_MS); }
-  catch (e) { console.warn("otp plan", e && (e.status || e.message)); return null; }
-  if (!j || j.result !== "success" || !j.data || !Array.isArray(j.data.routes)) return null;
-  const out00 = planClean(j.data.routes, yb).filter(r => !r.approx);
-  if (!out00.length) { const e = []; e.otpEmpty = true; return e; }
+  requests.push({ path: "/otp/plan", phase: useSplit ? "main" : "all", startMs: 0 });
+  try { j = await authedPost("/otp/plan", payload, OTP_MS, { signal }); }
+  catch (e) {
+    perf.tMainMs = Date.now() - t0; requests[0].endMs = perf.tMainMs; requests[0].ok = false; savePerf();
+    if (!isAborted()) console.warn("otp plan", e && (e.status || e.message));
+    return null;
+  }
+  perf.tMainMs = Date.now() - t0; requests[0].endMs = perf.tMainMs; requests[0].ok = true;
+  if (isAborted() || !j || j.result !== "success" || !j.data || !Array.isArray(j.data.routes)) { savePerf(); return null; }
+
+  const pm = j.plan && j.plan.protocol === 2 ? j.plan : null;
+  if (pm) perf.protocol = pm.protocol;
+  const effPlanId = (pm && pm.planId) || planId;
+  const hasPendingExtra = !!(useSplit && pm && !pm.complete && Array.isArray(pm.pendingExtra) && pm.pendingExtra.length && typeof pm.planToken === "string" && pm.planToken.length > 0);
+  const mainWasComplete = !(pm && pm.mainCut);
+
   // v2.60.39：拿掉「回頭路」：後面某段車又經過前面某段的上車點（或出發點）300 公尺內。
-  // 例：竿蓁林先往北搭到捷運淡水站、再搭 947／873 往南經過竿蓁林——直接在竿蓁林上車就好。全部都是回頭路時保留原樣。
   const backtrack = r => {
     const L = r.legs || [], starts = [];
     for (const l of L) {
       const pts = [l.from, ...((l.kind === "transit" && Array.isArray(l.stops)) ? l.stops : []), l.to].filter(p => p && p.lat != null);
-      // 只算「已經離開 600 公尺以上又被車帶回來」：上車點本身離那個點要超過 600 公尺，避免剛上車、車還在出發地附近就誤判
       if (l.kind === "transit" && pts.length > 1 && starts.some(q => haversine(q[0], q[1], pts[0].lat, pts[0].lon) > 600 && pts.slice(1).some(p => haversine(q[0], q[1], p.lat, p.lon) <= 300))) return true;
       if (l.from && l.from.lat != null) starts.push([l.from.lat, l.from.lon]);
     }
     return false;
   };
-  const out0 = out00.filter(r => !backtrack(r));
-  if (!out0.length) out0.push(...out00);   // 2026-11-29：OTP 正常回應但 0 條（多半是深夜已無接駁）——和錯誤分開，planRoutes 改查明早
-  // v2.60.46：台鐵／高鐵的車次與各站時間 Worker 已從 OTP 帶回，這一步通常不必連網（只有查不到車種的車次才照舊對時刻表）
-  if (typeof otpEnrichRail === "function") await otpEnrichRail(out0).catch(e => console.warn("otpEnrichRail", e));
-  const out = (typeof BusDirect !== "undefined" && typeof BusDirect.mergeBusAlts === "function")
-    ? BusDirect.mergeBusAlts(out0)
-    : out0;
   const walkOf = r => r.legs.reduce((a, l) => a + (l.kind === "walk" ? l.dur : 0), 0);
   const wantMrt = Array.isArray(modes) && modes.map(String).includes("6");
   const hasMrt = r => (r.legs || []).some(l => l.kind === "transit" && l.mode === "mrt");
@@ -8500,26 +8537,156 @@ async function otpPlanTry({ o, d, modes, yb, when, time, onUpd }) {
     }
     return a;
   };
-  const first = order(out);
-  // v2.60.46：先把 OTP 的路線交給畫面；公車段對站牌（即時要用）與「同向其他路線」改在背景做，做完用 onUpd 換上新的一份（新陣列，不動畫面正在用的順序）。
-  // 公車時間不再於手機上重算（OTP 的公車時刻每晚已用站間時間統計重排）
-  const hasBus = out.some(r => (r.legs || []).some(l => l.kind === "transit" && l.mode === "bus"));
-  if (hasBus) {
-    (async () => {
-      if (typeof otpCalibrateBus === "function") await otpCalibrateBus(out, { retime: false }).catch(e => console.warn("otpCalibrateBus", e));
-      if (typeof otpEnrichBusAlts === "function") await otpEnrichBusAlts(out, { when, time }).catch(e => console.warn("otpEnrichBusAlts", e));
-      if (typeof onUpd === "function") setTimeout(() => { try { onUpd(order(out)); } catch (e) { console.warn("otp onUpd", e); } }, 0);
-    })();
+  const finalizeOtpRoutes = async rawRoutes => {
+    const out00 = planClean(rawRoutes, yb).filter(r => !r.approx);
+    if (!out00.length) return { out00, out: [], first: [] };
+    const out0 = out00.filter(r => !backtrack(r));
+    if (!out0.length) out0.push(...out00);
+    if (typeof otpEnrichRail === "function") await otpEnrichRail(out0).catch(e => console.warn("otpEnrichRail", e));
+    const out = (typeof BusDirect !== "undefined" && typeof BusDirect.mergeBusAlts === "function")
+      ? BusDirect.mergeBusAlts(out0)
+      : out0;
+    return { out00, out, first: order(out) };
+  };
+  const fetchExtra = async () => {
+    const reqInfo = { path: "/otp/plan/extra", phase: "extra", startMs: Date.now() - t0 };
+    const feRemain = feDeadline - Date.now();
+    const srvRemain = Number.isFinite(pm.budgetLeftMs) ? pm.budgetLeftMs : 0;
+    const exMs = Math.min(feRemain, srvRemain + 3000);
+    if (feRemain < 500 || srvRemain < 2500 || exMs < 500) {
+      return { ok: false, complete: false, aborted: false, routes: [], skipped: "fe_budget" };
+    }
+    requests.push(reqInfo);
+    try {
+      const ej = await authedPost("/otp/plan/extra", {
+        planId: effPlanId,
+        planToken: pm.planToken,
+        o: payload.o, d: payload.d, time: t, arr: isArr, yb: !!yb, t: payload.t, oName: payload.oName, dName: payload.dName,
+        extra: pm.pendingExtra,
+      }, exMs, { signal });
+      reqInfo.endMs = Date.now() - t0; reqInfo.ok = true;
+      if (isAborted()) return { ok: false, complete: false, aborted: true, routes: [], skipped: "aborted" };
+      if (!ej || ej.result !== "success" || !ej.data || !Array.isArray(ej.data.routes)) return { ok: false, complete: false, aborted: false, routes: [], skipped: "invalid" };
+      if (ej.plan && ej.plan.planId && ej.plan.planId !== effPlanId) return { ok: false, complete: false, aborted: false, routes: [], skipped: "mismatch" };
+      return {
+        ok: true,
+        complete: !!(ej.plan && ej.plan.complete === true),
+        aborted: !!(ej.plan && ej.plan.aborted === true),
+        routes: ej.data.routes,
+        skipped: (ej.plan && ej.plan.skipped) || null,
+      };
+    } catch (e) {
+      reqInfo.endMs = Date.now() - t0; reqInfo.ok = false; reqInfo.status = (e && e.status) || null;
+      if (!isAborted()) console.warn("otp plan extra", e && (e.status || e.message));
+      return { ok: false, complete: false, aborted: !!(e && e.aborted), routes: [], skipped: (e && e.aborted) ? "aborted" : "error" };
+    }
+  };
+  const busPresent = list => list.some(r => (r.legs || []).some(l => l.kind === "transit" && l.mode === "bus"));
+  const emitUpd = (routesArr, meta) => {
+    if (typeof onUpd !== "function" || isAborted()) return;
+    setTimeout(() => {
+      if (isAborted()) return;
+      try { onUpd(routesArr, meta); } catch (e) { console.warn("otp onUpd", e); }
+    }, 0);
+  };
+
+  // 先在主結果收到當下立刻啟動補查，避免被 Stage 1 的 otpEnrichRail 卡住
+  const extraP = hasPendingExtra ? fetchExtra() : null;
+  const rawMain00 = planClean(j.data.routes, yb).filter(r => !r.approx);
+
+  // Case 1：主結果為空，但還有補查資格 → 先等補查合併；僅確定主+補皆完整完成且無路線才設 otpEmpty，否則視為未完成/錯誤回 null
+  if (!rawMain00.length && hasPendingExtra) {
+    const ex = await extraP;
+    perf.tExtraMs = Date.now() - t0; perf.extraCount = ex.routes.length; perf.extraSkipped = ex.skipped;
+    if (isAborted()) { savePerf(); return null; }
+    const extraSearchDone = !!(ex.ok && ex.complete && !ex.aborted && (!ex.skipped || ex.skipped === "none"));
+    if (ex.ok && !ex.aborted && ex.routes.length > 0) {
+      const resC = await finalizeOtpRoutes(j.data.routes.concat(ex.routes));
+      if (isAborted()) { savePerf(); return null; }
+      if (resC.out00.length > 0) {
+        perf.tFirstShowMs = Date.now() - t0; perf.tCompleteMs = perf.tFirstShowMs; savePerf();
+        if (busPresent(resC.out)) {
+          (async () => {
+            if (typeof otpCalibrateBus === "function") await otpCalibrateBus(resC.out, { retime: false }).catch(e => console.warn("otpCalibrateBus", e));
+            if (isAborted()) return;
+            if (typeof otpEnrichBusAlts === "function") await otpEnrichBusAlts(resC.out, { when, time }).catch(e => console.warn("otpEnrichBusAlts", e));
+            emitUpd(order(resC.out), { planId: effPlanId, extraDone: true, liveDone: true });
+          })();
+        }
+        return resC.first;
+      }
+    }
+    perf.tCompleteMs = Date.now() - t0; savePerf();
+    if (mainWasComplete && extraSearchDone) {
+      const e = []; e.otpEmpty = true; return e;
+    }
+    return null;
   }
+
+  // Case 1b：主結果為空且無補查 → 僅確定搜尋完整完成無誤才設 otpEmpty（改查明早 05:00），否則視為未完成回 null
+  if (!rawMain00.length) {
+    perf.tCompleteMs = Date.now() - t0; savePerf();
+    if (mainWasComplete && (!pm || (pm.complete === true && (!pm.skipped || pm.skipped === "none")))) {
+      const e = []; e.otpEmpty = true; return e;
+    }
+    return null;
+  }
+
+  // Case 2：主結果可用 → 立刻回傳主結果，公車補充與 Stage 2 補查在背景協調更新
+  const res1 = await finalizeOtpRoutes(j.data.routes);
+  if (isAborted()) { savePerf(); return null; }
+  const first = res1.first;
+  perf.tFirstShowMs = Date.now() - t0;
+  let curGen = 1;
+  let extraFinished = !hasPendingExtra;
+  const runBusEnrich = (outList, gen) => {
+    (async () => {
+      if (typeof otpCalibrateBus === "function") await otpCalibrateBus(outList, { retime: false }).catch(e => console.warn("otpCalibrateBus", e));
+      if (isAborted() || curGen !== gen) return;
+      if (typeof otpEnrichBusAlts === "function") await otpEnrichBusAlts(outList, { when, time }).catch(e => console.warn("otpEnrichBusAlts", e));
+      if (isAborted() || curGen !== gen) return;
+      emitUpd(order(outList), { planId: effPlanId, extraDone: extraFinished, liveDone: true });
+    })();
+  };
+  if (busPresent(res1.out)) runBusEnrich(res1.out, 1);
+  if (hasPendingExtra && extraP) {
+    first.extraPending = true;
+    extraP.then(async ex => {
+      extraFinished = true;
+      perf.tExtraMs = Date.now() - t0;
+      perf.extraCount = ex.routes.length;
+      perf.extraSkipped = ex.skipped;
+      perf.extraComplete = !!ex.complete;
+      if (isAborted()) { savePerf(); return; }
+      if (ex.ok && !ex.aborted && ex.routes.length > 0) {
+        curGen = 2;
+        const res2 = await finalizeOtpRoutes(j.data.routes.concat(ex.routes));
+        if (isAborted() || curGen !== 2) { savePerf(); return; }
+        perf.tCompleteMs = Date.now() - t0;
+        savePerf();
+        const mergedHasBus = busPresent(res2.out);
+        emitUpd(res2.first, { planId: effPlanId, extraDone: true, liveDone: !mergedHasBus });
+        if (mergedHasBus) runBusEnrich(res2.out, 2);
+      } else {
+        perf.tCompleteMs = Date.now() - t0;
+        savePerf();
+        emitUpd(null, { planId: effPlanId, extraDone: true, liveDone: !busPresent(res1.out) });
+      }
+    });
+  } else {
+    perf.tCompleteMs = perf.tFirstShowMs;
+  }
+  savePerf();
   return first;
 }
-async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
+async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more, signal }) {
   // v2.33.0：「目前位置」座標取到小數第4位（約10公尺）再送 /plan：Worker 快取鍵用收到的座標，站著不動重查、換交通工具再換回來都能共用快取
   const r4 = p => p && p.here && p.lat != null ? { ...p, lat: +(+p.lat).toFixed(4), lon: +(+p.lon).toFixed(4) } : p;
   o = r4(o); d = r4(d);
   if (walk && !(modes || []).length && !yb) return await ownPlan({ o, d, modes: [], yb: false, walk: true, when, time });   // 只步行：不往 Google／TDX
   if (!more) {
-    const otp = await otpPlanTry({ o, d, modes, yb, when, time, onUpd: onLive });
+    const otp = await otpPlanTry({ o, d, modes, yb, when, time, onUpd: onLive, signal });
+    if (signal && signal.aborted) return [];
     if (otp && otp.length) {
       return otp;   // v2.60.11（第 4 條）：OTP 有路線時優先全部只顯示 OTP 路線，不回填自有規劃單一路段；v2.60.12：拿掉三鶯 mergeLbAndOtp 特例
     }
@@ -8529,12 +8696,16 @@ async function planRoutes({ o, d, modes, yb, walk, when, time, onLive, more }) {
       const tpe = new Date(baseMs + 8 * 3600000), dayMs = tpe.getUTCHours() >= 5 ? 86400000 : 0;
       const next = isoTpe(Date.UTC(tpe.getUTCFullYear(), tpe.getUTCMonth(), tpe.getUTCDate()) - 8 * 3600000 + dayMs + 5 * 3600000).slice(0, 16);
       const note = dayMs ? "今晚已沒有能到達的班次，以下是明天最早出發的路線" : "現在已沒有能到達的班次，以下是今天清晨最早出發的路線";
-      const tmr = await otpPlanTry({ o, d, modes, yb, when: "dep", time: next, onUpd: typeof onLive === "function" ? L => onLive(L.map(r => ({ ...r, nightNote: note }))) : null });
+      const tmr = await otpPlanTry({ o, d, modes, yb, when: "dep", time: next, signal, onUpd: typeof onLive === "function" ? (L, meta) => onLive(L ? L.map(r => ({ ...r, nightNote: note })) : null, meta) : null });
+      if (signal && signal.aborted) return [];
       if (tmr && tmr.length) {
-        return tmr.map(r => ({ ...r, nightNote: note }));
+        const mapped = tmr.map(r => ({ ...r, nightNote: note }));
+        if (tmr.extraPending) mapped.extraPending = true;
+        return mapped;
       }
     }
     const own = await ownPlan({ o, d, modes, yb, walk, when, time }).catch(e => { console.warn("ownPlan", e); return []; });
+    if (signal && signal.aborted) return [];
     if (own && own.length) return own;
   }
   const snapOf = p => { if (!planIsStation(p)) return null; const m = TDX_MISSING[String(p.name || "").replace(/站$/, "")]; return m && modes.includes(m.mode) ? m : null; };
