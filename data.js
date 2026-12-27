@@ -646,6 +646,7 @@ async function busNearEta(lat, lon, r, profile, tdxUrl, geoKey, fresh, opt = {})
           r.NextBusTime = hit.NextBusTime || null;
           r.next = r.NextBusTime;
           if (hit.PlateNumb) r.PlateNumb = hit.PlateNumb;
+          if (hit.StopUID && !sids.has(hit.StopUID)) r.tbUID = hit.StopUID;   // v2.60.56：時間是同名另一根站牌的，站牌頁分兩側時用
           r.src = "jisu-live";
           delete r.noLive;
         }
@@ -6495,6 +6496,66 @@ async function stopSearch({ q, lat = null, lon = null }) {
   const p = `/od/stopsearch?q=${enc(qs)}${lat != null && lon != null ? `&lat=${(+lat).toFixed(4)}&lon=${(+lon).toFixed(4)}` : ""}`;
   return await odMemoGet(p, 60000);
 }
+// v2.60.56：同名站牌分成馬路兩側（站牌頁分頁用）。規則和首頁附近卡片一樣：先看同一根站牌（站群代碼或同座標），
+// 再看方向（站牌方位，沒有才用往下一站的方位）：差 45 度內且相距 60 公尺內才算同一側；有一邊沒方向，10 公尺內才算。
+// 兩個方向共用同一根站牌時，改依每條路線的行進方向分。分不出來就回 null，照舊放同一張清單，不會漏掉路線。
+const SIDE_B8 = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 };
+function stopSides(list, posOf, heads, at) {
+  const headOf = x => heads[`${x.routeUID}|${x.dirNum}|${x.stopUID}`] ?? null;
+  const poles = new Map();
+  for (const x of list) {
+    const p = posOf.get(x.stopUID) || null, k = p ? (p.sid ? "s" + p.sid : `p${p.lat},${p.lon}`) : "u" + (x.stopUID || "");
+    if (!poles.has(k)) poles.set(k, { pos: p, rows: [], dirs: [] });
+    const g = poles.get(k), h = p && SIDE_B8[p.bear] != null ? SIDE_B8[p.bear] : headOf(x);
+    g.rows.push(x); if (h != null) g.dirs.push(h);
+  }
+  const ps = [...poles.values()], up = ps.map((_, i) => i), find = i => (up[i] === i ? i : (up[i] = find(up[i])));
+  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+    const a = ps[i], b = ps[j];
+    if (!a.pos || !b.pos) continue;
+    const d = haversine(a.pos.lat, a.pos.lon, b.pos.lat, b.pos.lon);
+    let ok = d <= 10;
+    if (a.dirs.length && b.dirs.length) {
+      let m = 180;
+      for (const x of a.dirs) for (const y of b.dirs) m = Math.min(m, angDiff(x, y));
+      ok = m <= 45 && d <= 60;
+    }
+    if (ok) up[find(i)] = find(j);
+  }
+  const byRoot = new Map();
+  ps.forEach((p, i) => { const k = find(i); if (!byRoot.has(k)) byRoot.set(k, []); byRoot.get(k).push(p); });
+  let gs = [...byRoot.values()].map(ms => ({ ms, rows: ms.flatMap(p => p.rows) }));
+  if (gs.length === 1) {
+    const g = gs[0], known = g.rows.filter(x => headOf(x) != null);
+    const both = known.some(a => known.some(b => a.routeUID === b.routeUID && a.dirNum !== b.dirNum && angDiff(headOf(a), headOf(b)) >= 135));
+    if (!both) return null;
+    const h0 = headOf(known[0]), A = [], B = [];
+    for (const x of g.rows) {
+      let h = headOf(x);
+      if (h == null) { const o = known.find(y => y.routeUID === x.routeUID); h = o ? headOf(o) + (o.dirNum === x.dirNum ? 0 : 180) : h0; }
+      (angDiff(h, h0) <= 90 ? A : B).push(x);
+    }
+    gs = [{ ms: g.ms, rows: A }, { ms: g.ms, rows: B }];
+  }
+  // 環狀路線的班表在兩根站牌都列了去回兩向，即時資料只認其中一根：時間是向另一側借來的那筆，另一側已有同路線同方向就不重複列
+  gs = gs.map((g, i) => ({ ...g, rows: g.rows.filter(x => !(x.tbUID && gs.some((o, j) => j !== i && o.rows.some(y => y.stopUID === x.tbUID && y.routeUID === x.routeUID && y.dirNum === x.dirNum)))) })).filter(g => g.rows.length);
+  if (gs.length < 2) return null;
+  const tops = gs.map(g => {   // 各側的終點，最多路線去的排前面
+    const n = new Map(); for (const x of g.rows) if (x.dest) n.set(x.dest, (n.get(x.dest) || 0) + 1);
+    return [...n].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  });
+  const sides = gs.map((g, i) => {
+    const others = new Set(tops.flatMap((t, j) => j === i ? [] : t)), uniq = tops[i].filter(d => !others.has(d)), show = (uniq.length ? uniq : tops[i]).slice(0, 2);
+    const near = g.ms.filter(p => p.pos).map(p => ({ p, d: haversine(at.lat, at.lon, p.pos.lat, p.pos.lon) })).sort((a, b) => a.d - b.d)[0] || null;
+    const bc = {}; for (const p of g.ms) if (p.pos && SIDE_B8[p.pos.bear] != null) bc[p.pos.bear] = (bc[p.pos.bear] || 0) + p.rows.length;
+    const mine = !!at.stopUID && g.rows.some(x => x.stopUID === at.stopUID);
+    return { dirTxt: show.length ? `往 ${show.join("／")}${tops[i].length > show.length ? " 等" : ""}` : g.rows.every(x => x.dirNum === 1) ? "返程" : g.rows.every(x => x.dirNum !== 1) ? "去程" : `第 ${i + 1} 側`,
+      bear: Object.keys(bc).sort((x, y) => bc[y] - bc[x] || (x < y ? -1 : 1))[0] || null, lat: near ? near.p.pos.lat : at.lat, lon: near ? near.p.pos.lon : at.lon, routes: g.rows, _o: [mine ? 0 : 1, near ? near.d : 1e9] };
+  });
+  sides.sort((a, b) => a._o[0] - b._o[0] || a._o[1] - b._o[1] || b.routes.length - a.routes.length);   // 點的那一側放第一個
+  for (const g of sides) delete g._o;
+  return sides;
+}
 // 搜尋結果點進去：用站牌位置查一次附近預估到站（Worker 共用快取20秒），只留同名站牌
 async function stopAt({ stopUID = null, name, lat, lon, r = 0, uLat = null, uLon = null }) {
   const rad = Math.min(Math.max(r + 60, 80), 400);
@@ -6509,7 +6570,7 @@ async function stopAt({ stopUID = null, name, lat, lon, r = 0, uLat = null, uLon
     const dirNum = normBusDir(it.Direction, it.RouteUID, etaHasD2.has(it.RouteUID)), sec = typeof it.EstimateTime === "number" ? it.EstimateTime : null;
     const rNm = resolveBusRouteName(it.RouteUID, it.RouteName && it.RouteName.Zh_tw);
     const spNm = splitBusRouteName(rNm);
-    const x = { route: spNm.name || "?", ...(spNm.note ? { routeNote: spNm.note } : {}), routeUID: it.RouteUID || null, dirNum, stopUID: it.StopUID || null, sec, status: it.StopStatus ?? 0, next: it.NextBusTime || null, noLive: !!it.noLive, noRoutes: !!it.noRoutes, src: it.src || null };
+    const x = { route: spNm.name || "?", ...(spNm.note ? { routeNote: spNm.note } : {}), routeUID: it.RouteUID || null, dirNum, stopUID: it.StopUID || null, sec, status: it.StopStatus ?? 0, next: it.NextBusTime || null, noLive: !!it.noLive, noRoutes: !!it.noRoutes, src: it.src || null, ...(it.tbUID ? { tbUID: it.tbUID } : {}) };
     const k = `${x.routeUID}|${dirNum}|${x.stopUID || ""}`, old = routes[k];
     if (!old || (sec !== null && (old.sec === null || sec < old.sec))) routes[k] = x;
   }
@@ -6519,8 +6580,15 @@ async function stopAt({ stopUID = null, name, lat, lon, r = 0, uLat = null, uLon
   await refreshNwtRoutes(list, { max: Math.max(list.length, 50), stopName: name, fresh: true }).catch(() => {});
   let destMap = {}; try { destMap = await loadRouteDest("main", list.map(x => x.routeUID)); } catch (e) {}
   for (const x of list) x.dest = destOf(x.routeUID, x.dirNum, destMap);
+  let sides = null;
+  if (hasReal) try {
+    const near = await otpNearStops(lat.toFixed(4), lon.toFixed(4), Math.min(rad + 100, 1000), false), posOf = new Map();   // busNearEta 剛問過，直接用手機記住的那份
+    for (const a of (near && near.d) || []) if (a[0] && a[2] != null) posOf.set(a[0], { lat: a[2], lon: a[3], sid: a[4] || null, bear: a[5] || null });
+    const hR = await loadTravelHead(list.filter(x => x.routeUID && x.stopUID).map(x => { const p = posOf.get(x.stopUID); return { routeUID: x.routeUID, route: x.route, dirNum: x.dirNum, stopUID: x.stopUID, lat: p ? p.lat : null, lon: p ? p.lon : null }; })).catch(() => null);
+    sides = stopSides(list, posOf, (hR && (hR.heads || hR)) || {}, { lat, lon, stopUID });
+  } catch (e) {}
   const resolvedUid = stopUID || (list.find(x => x.stopUID)?.stopUID) || null;
-  return { ...(resolvedUid ? { stopUID: resolvedUid } : {}), name, lat, lon, dist: uLat == null ? null : haversine(uLat, uLon, lat, lon), bear: null, side: null, bearTxt: null, routes: list };
+  return { ...(resolvedUid ? { stopUID: resolvedUid } : {}), name, lat, lon, dist: uLat == null ? null : haversine(uLat, uLon, lat, lon), bear: null, side: null, bearTxt: null, routes: list, ...(sides && sides.length > 1 ? { sides, sideIx: 0 } : {}) };
 }
 // YouBike 搜尋結果點進去：只查這一站的車位（90秒內重用）
 async function bikeAt({ uid, uLat = null, uLon = null, ...b }) {

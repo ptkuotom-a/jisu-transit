@@ -1686,6 +1686,9 @@ body[data-bar-exp="1"] .bar-grab-btn i,
 /* 車站區塊 */
 .num b .fx-numsub{display:inline;margin-top:0;font-size:15px;font-weight:700;color:var(--text);margin-left:6px;letter-spacing:0}
 .fx-stoplist .rrow:first-of-type{border-top:1px solid var(--line)}
+/* v2.60.56：站牌頁分兩個方向 */
+.stop-sides.seg{border-radius:20px;margin:12px 0 4px}.stop-sides.seg i{border-radius:16px}.stop-sides.seg button{border-radius:16px;min-width:0;min-height:44px}.stop-sides small{display:block;font-size:11.5px;font-weight:500;opacity:.8;margin-top:1px}
+.stop-sides.many{display:flex;flex-wrap:wrap;gap:8px;background:none;border:0;padding:0}.stop-sides.many button{flex:1 1 45%;background:var(--surface);border:1px solid var(--line)}.stop-sides.many button.on{background:var(--lime)}
 .fx-rlist{margin-top:6px}
 .fx-rlist .lnk{display:block;width:100%}
 .fx-rlist .lnk + .lnk .trow{border-top:1px solid var(--line)}
@@ -1952,7 +1955,7 @@ body[data-tab="settings"] #fixedUpd{display:none}
 // v2.50.0：跟 v2.49.30 一樣只有網址帶 ?demo 才用示範資料；data.js 沒載入時不偷偷改用假資料，改顯示錯誤
 const DEMO = /[?&]demo/.test(location.search);
 const DATAJS_ERR = '資料程式（data.js）載入失敗';
-const APP_VERSION = 'v2.60.55';   // 要跟 sw.js 的 VERSION（jisu-v2.60.55）一致；SW 回報版本前先顯示這個
+const APP_VERSION = 'v2.60.56';   // 要跟 sw.js 的 VERSION（jisu-v2.60.56）一致；SW 回報版本前先顯示這個
 const NO_DATA_JS = !DEMO && typeof window.dataApi !== 'function';
 if (NO_DATA_JS) window.dataApi = () => Promise.reject(new Error(DATAJS_ERR));
 
@@ -4259,23 +4262,23 @@ function monSysHtml(data, nowMs) {
     <div class="mon-sub">${esc(rtLine)}${otp?.otp_apply_rate_note ? `・${esc(otp.otp_apply_rate_note)}` : ''}</div>
   </div>`;
 
-  // 3. 3 台 VPS 資源
-  const hosts = ['otp-a1', 'micro-1', 'micro-2'];
+  // 3. VPS 資源（v2.60.56：加 linux-1；它是租用的隔間，主機端送的是它自己的額度與用量，處理器用百分比）
+  const hosts = ['otp-a1', 'linux-1', 'micro-1', 'micro-2'];
   const vpsRows = hosts.map(name => {
     const h = vps?.[name];
-    if (!h || h.missing || h.load1 == null && h.mem_avail_mb == null) {
+    if (!h || h.missing || h.load1 == null && h.cpu_pct == null && h.mem_avail_mb == null) {
       return `<div class="mon-vps-row"><span><b>${esc(name)}</b></span><span class="mon-bad">讀取不到</span></div>`;
     }
-    const loadTxt = h.load1 != null ? `Load ${Number(h.load1).toFixed(2)}` : 'Load —';
+    const loadTxt = h.cpu_pct != null ? `CPU ${Math.round(h.cpu_pct)}%` : h.load1 != null ? `Load ${Number(h.load1).toFixed(2)}` : 'Load —';
     const stealTxt = h.steal_pct != null ? ` (steal ${h.steal_pct}%)` : '';
     const memTxt = h.mem_avail_mb != null
       ? (h.mem_total_mb ? `${(h.mem_avail_mb / 1024).toFixed(1)}/${(h.mem_total_mb / 1024).toFixed(1)} GB 可用` : `${h.mem_avail_mb} MB 可用`)
       : '記憶體 —';
     return `<div class="mon-vps-row"><span><b>${esc(name)}</b>${esc(stealTxt)}</span><span>${esc(loadTxt)}・${esc(memTxt)}</span></div>`;
   }).join('');
-  const vpsOkCount = hosts.filter(n => vps?.[n] && !vps[n].missing && (vps[n].load1 != null || vps[n].mem_avail_mb != null)).length;
+  const vpsOkCount = hosts.filter(n => vps?.[n] && !vps[n].missing && (vps[n].load1 != null || vps[n].cpu_pct != null || vps[n].mem_avail_mb != null)).length;
   const vpsCard = `<div class="mon-card">
-    <div class="mon-card-hd"><span>VPS 主機資源</span>${stPill(vpsOkCount === 3 ? 'ok' : vpsOkCount > 0 ? 'slow' : 'err', `${vpsOkCount}/3 上線`)}</div>
+    <div class="mon-card-hd"><span>VPS 主機資源</span>${stPill(vpsOkCount === hosts.length ? 'ok' : vpsOkCount > 0 ? 'slow' : 'err', `${vpsOkCount}/${hosts.length} 上線`)}</div>
     <div>${vpsRows}</div>
   </div>`;
 
@@ -5127,8 +5130,7 @@ function cdPill(min, tag, o = {}) {
 const nowMinUI = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 function trainCd(t, isTra = false) {   // 台鐵／高鐵：時刻表時間＋誤點算倒數
   const now = nowMinUI(); let m = t.t != null ? t.t + (t.delay || 0) - now : null; if (m != null && m < -600) m += 1440;
-  const tag = t.delay == null ? '' : t.delay > 0 ? `即時・晚${t.delay}` : '即時・準點';
-  return cdPill(m, tag, { live: t.delay != null, late: t.delay > 0, tra: isTra });
+  return cdPill(m, t.delay == null ? '' : '即時', { live: t.delay != null, tra: isTra });   // v2.60.56：車次旁已有「晚N分」註記，膠囊不再重複
 }
 function delayPill(t) {
   if (t.delay == null) return '';   // v2.60.43：不加註「表定」
@@ -9384,19 +9386,26 @@ async function demo(action, p) {
 
   /* ======================= 3 公車站／軌道車站區塊 ======================= */
   const favOf = (s, r) => ({ routeUID: r.routeUID, route: r.route, dirNum: r.dirNum ?? 0, stopUID: r.stopUID, stopName: s.name, dest: r.dest || destTxt(r) });
-  const stopRoutes = s => mergeStopRoutes((s.routes || []).filter(r => r.routeUID && !r.noRoutes));
+  // v2.60.56：站牌頁分兩個方向（馬路兩側）。s.sides 由 stopAt 算好；畫面、最快一班、步行、收藏都只看選到的那一側
+  const stopView = s => s && Array.isArray(s.sides) && s.sides.length > 1 ? { ...s, ...(s.sides[s.sideIx || 0] || s.sides[0]) } : s;
+  const stopRoutes = s => mergeStopRoutes((stopView(s).routes || []).filter(r => r.routeUID && !r.noRoutes));
+  const sideTabs = s => {
+    if (!Array.isArray(s.sides) || s.sides.length < 2) return '';
+    const n = s.sides.length, ix = s.sideIx || 0;
+    return `<div class="seg stop-sides${n > 2 ? ' many' : ''}" style="--n:${n};--i:${ix}">${n > 2 ? '' : '<i></i>'}${s.sides.map((g, i) => `<button class="${i === ix ? 'on' : ''}" aria-pressed="${i === ix}" data-act="fxStopSide" data-i="${reg(s)}" data-v="${i}">${BEAR_ARR[g.bear] ? BEAR_ARR[g.bear] + ' ' : ''}${esc(g.dirTxt)}<small>${mergeStopRoutes(g.routes.filter(r => r.routeUID && !r.noRoutes)).length} 條路線</small></button>`).join('')}</div>`;
+  };
   function stopHtml(s) {
     const rs = stopRoutes(s), first = rs[0], fe = first ? eta(first) : null;
     const allFav = rs.length && rs.every(r => isFavBus(favOf(s, r)));
-    const body = stopBlock(s);
+    const v = stopView(s), body = stopBlock(v);
     const fcls = !fe ? 'c-off' : (fe.k === 'off' ? 'c-off' : 'c-ok');
     const firstNm = first ? (window.normBusName ? window.normBusName(first.route) : first.route) : '';
-    return `<h2>${esc(s.name)}${sideTag(s)}</h2><div class="addr">${s.dist != null ? `距離${distTxt(s.dist)}・` : ''}${rs.length}條路線</div>${s._updAt ? pupd(s._updAt) : ''}
+    return `<h2>${esc(s.name)}${sideTag(s)}</h2><div class="addr">${s.dist != null ? `距離${distTxt(s.dist)}・` : ''}${rs.length}條路線</div>${s._updAt ? pupd(s._updAt) : ''}${sideTabs(s)}
       <div class="nums" style="margin:14px 0 8px">
         <div class="num"><b class="${fcls}" style="${fe && fe.t.length > 4 ? 'font-size:24px' : ''}">${fe ? esc(fe.t) : '—'}${first ? `<span class="fx-numsub">${esc(firstNm)}</span>` : ''}</b><span>最快一班</span></div>
         <div class="num"><b>${rs.length}</b><span>路線數</span></div></div>
       ${body}
-      <div class="btns" style="${s.lat ? '' : 'grid-template-columns:1fr'}">${s.lat ? `<button class="btn pri" data-act="nav" data-lat="${s.lat}" data-lon="${s.lon}">${I.nav}步行前往</button>` : ''}
+      <div class="btns" style="${v.lat ? '' : 'grid-template-columns:1fr'}">${v.lat ? `<button class="btn pri" data-act="nav" data-lat="${v.lat}" data-lon="${v.lon}">${I.nav}步行前往</button>` : ''}
         ${rs.length ? `<button class="btn sec2 ${allFav ? 'on' : ''}" data-act="fxFavStop" data-i="${reg(s)}">${allFav ? I.star : I.starO}${allFav ? '已收藏' : '收藏'}</button>` : ''}</div>`;
   }
   function patchStopSheetLive(s) {
@@ -9405,7 +9414,8 @@ async function demo(action, p) {
     sh.querySelector('#atLoad')?.remove();
     const rs = stopRoutes(s);
     const rows = [...sh.querySelectorAll('.fx-stoplist .rrow[data-rk]')];
-    const rowKeysMatch = rs.length > 0 && rows.length === rs.length && rs.every((r, i) => rows[i].dataset.rk === `${r.routeUID || ''}|${r.dirNum ?? 0}`);
+    const nTabs = Array.isArray(s.sides) && s.sides.length > 1 ? s.sides.length : 0, tabsOk = sh.querySelectorAll('.stop-sides button').length === nTabs;
+    const rowKeysMatch = tabsOk && rs.length > 0 && rows.length === rs.length && rs.every((r, i) => rows[i].dataset.rk === `${r.routeUID || ''}|${r.dirNum ?? 0}`);
     if (rowKeysMatch) {
       S.sheet.s = s;
       const first = rs[0], fe = first ? eta(first) : null;
@@ -9444,6 +9454,7 @@ async function demo(action, p) {
       }
       return true;
     }
+    if (nTabs || !tabsOk) { S.sheet.s = s; const y = sh.scrollTop; sh.innerHTML = '<div class="grab"></div>' + stopHtml(s); sh.scrollTop = y; return true; }   // 有分兩側：整張重畫（不重播開啟動畫）
     const existingList = sh.querySelector('.fx-stoplist');
     const addr = sh.querySelector('.addr');
     const numCount = sh.querySelector('.nums .num:nth-child(2) b');
@@ -9597,6 +9608,9 @@ async function demo(action, p) {
       const sh = document.getElementById('sheet'), y = sh.scrollTop; sh.innerHTML = '<div class="grab"></div>' + stopHtml(o); sh.scrollTop = y;
       const b = sh.querySelector('[data-act="fxFavStop"]');
       if (b && !all && !RM()) { anim(b, [{ transform: 'scale(.86)' }, { transform: 'scale(1)' }], { duration: 560, easing: SPRING }); const s = document.createElement('span'); s.className = 'fx-burst'; s.style.borderRadius = '999px'; b.style.position = 'relative'; b.appendChild(s); setTimeout(() => s.remove(), 760); }
+    } else if (act === 'fxStopSide' && o) {
+      o.sideIx = +el.dataset.v || 0;
+      const sh = document.getElementById('sheet'), y = sh.scrollTop; sh.innerHTML = '<div class="grab"></div>' + stopHtml(o); sh.scrollTop = y;
     } else if (act === 'fxRailTT') {
       return;   // v2.50.1：不再開完整車站頁（時刻表在卡片裡開）
     } else return;
