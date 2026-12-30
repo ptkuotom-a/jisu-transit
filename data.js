@@ -8470,6 +8470,45 @@ async function otpEnrichBusAlts(routes, { when, time } = {}) {
       else if (nextAlts.length === 1 && Array.isArray(l.alts)) l.alts = nextAlts;
     }
   }));
+  await otpFillNext(routes).catch(e => console.warn("otpFillNext", e && (e.status || e.message)));
+}
+// v2.60.58：「這一段可搭」各路線的下一班，直接查 OTP 完整班表（一次問完、不呼叫 TDX／Google；查不到或失敗就維持原樣）。
+// 只補沒有即時的路線；不更動方案本身的上車班次與時間。同名路線（小36、小36經中山）取最早一班。
+async function otpFillNext(routes) {
+  if (!getSession()) return;
+  const jobs = new Map();
+  for (const r of routes) for (const l of r.legs || []) {
+    if (l.kind !== "transit" || l.mode !== "bus" || !Array.isArray(l.alts) || l.alts.length < 2 || !l.from || !l.to || l.from.lat == null || l.to.lat == null) continue;
+    const at = tms(l.from.time);
+    if (at == null || !l.alts.some(a => !(a.next && a.next.src === "live"))) continue;
+    const q = { lat: +(+l.from.lat).toFixed(5), lon: +(+l.from.lon).toFixed(5), tlat: +(+l.to.lat).toFixed(5), tlon: +(+l.to.lon).toFixed(5), at: Math.floor(at / 1000) };
+    const k = Object.values(q).join(",");
+    if (!jobs.has(k)) jobs.set(k, { q, legs: [] });
+    jobs.get(k).legs.push(l);
+  }
+  const list = [...jobs.values()].slice(0, 8);
+  if (!list.length) return;
+  const j = await authedPost("/otp/stoptimes", { type: "next", legs: list.map(x => x.q) }, 4000);
+  const got = j && j.result === "success" && j.data && Array.isArray(j.data.legs) ? j.data.legs : [];
+  list.forEach((job, i) => {
+    const rows = Array.isArray(got[i]) ? got[i] : [];
+    if (!rows.length) return;
+    for (const l of job.legs) {
+      const legMs = tms(l.from.time);
+      const alts = l.alts.map(a => {
+        if (a.next && a.next.src === "live") return a;
+        if (a.name === l.name && !a.next && a.from && tms(a.from.time) === legMs) return a;   // 方案本身要搭的這一班
+        const nm = normBusName(a.name || "");
+        const hit = rows.filter(x => (a.routeUID && x[0] === a.routeUID && x[1] === a.dir) || normBusName(x[2]) === nm).sort((x, y) => x[4] - y[4])[0];
+        if (!hit) return a;
+        const dep = hit[4] * 1000, iso = isoTpe(dep);
+        return { ...a, timeSrc: "schedule", next: { time: iso, src: "schedule" }, from: { ...a.from, time: iso }, to: { ...a.to, time: isoTpe(dep + (a.dur || 0) * 1000) } };
+      });
+      const tOf = a => a.next ? tms(a.next.time) : (a.from && a.from.time ? tms(a.from.time) : null);
+      const rank = a => { const t = tOf(a); return t == null ? 2 : !a.next && legMs != null && t < legMs - 30000 ? 1 : 0; };
+      l.alts = alts.map((a, n) => [a, n]).sort((x, y) => rank(x[0]) - rank(y[0]) || (rank(x[0]) === 0 ? tOf(x[0]) - tOf(y[0]) : 0) || x[1] - y[1]).map(x => x[0]);
+    }
+  });
 }
 
 // v2.60.7：OpenTripPlanner（經 Worker POST /otp/plan，要登入）：全國時刻表＋YouBike 即時車位。
